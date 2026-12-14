@@ -15,14 +15,13 @@ discovery.docker "ecs" {
   refresh_interval = "5s"
 }
 
-// Chỉ container web của Fresh Mart (ECS tự gắn các nhãn com.amazonaws.ecs.*)
+// Chỉ container web của Fresh Mart (freshmart-deploy trên EC2 gắn nhãn freshmart.*)
 discovery.relabel "freshmart" {
   targets = discovery.docker.ecs.targets
 
   rule {
-    source_labels = ["__meta_docker_container_label_com_amazonaws_ecs_task_definition_family", "__meta_docker_container_label_com_amazonaws_ecs_container_name"]
-    separator     = "/"
-    regex         = "freshmart-bg/app"
+    source_labels = ["__meta_docker_container_label_freshmart_service"]
+    regex         = "app"
     action        = "keep"
   }
   rule {
@@ -34,9 +33,9 @@ discovery.relabel "freshmart" {
     regex         = "/?(.*)"
     target_label  = "container"
   }
-  // Số phiên bản task definition = "bản deploy nào": so được lỗi trước và sau khi deploy
+  // Mã commit của image = "bản deploy nào": so được lỗi trước và sau khi deploy
   rule {
-    source_labels = ["__meta_docker_container_label_com_amazonaws_ecs_task_definition_version"]
+    source_labels = ["__meta_docker_container_label_freshmart_revision"]
     target_label  = "revision"
   }
 }
