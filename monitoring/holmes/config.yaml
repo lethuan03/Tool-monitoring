@@ -45,6 +45,55 @@ toolsets:
   # Không bật toolset docker/kubernetes: muốn dùng phải mount docker.sock
   # (= quyền root trên máy), không đáng cho việc điều tra chỉ cần đọc số + log.
 
+  # Holmes bật sẵn nhiều toolset cho Kubernetes, Azure, Notion... Hệ thống này không có chúng nên chúng ở trạng
+  # thái FAILED, và prompt của Holmes bắt AI chép lỗi đó vào câu trả lời (người trực tưởng giám sát bị hỏng).
+  aks/core:
+    enabled: false
+  aks/node-health:
+    enabled: false
+  kubernetes/core:
+    enabled: false
+  kubernetes/logs:
+    enabled: false
+  kubernetes/live-metrics:
+    enabled: false
+  kubernetes/kube-prometheus-stack:
+    enabled: false
+  helm/core:
+    enabled: false
+  docker/core:
+    enabled: false
+  kubevela/core:
+    enabled: false
+  crossplane/core:
+    enabled: false
+  cilium/core:
+    enabled: false
+  hubble/observability:
+    enabled: false
+  argocd/core:
+    enabled: false
+  slab:
+    enabled: false
+  inspektor-gadget/node:
+    enabled: false
+  inspektor-gadget/tcpdump:
+    enabled: false
+  openshift/core:
+    enabled: false
+  openshift/logs:
+    enabled: false
+  openshift/live-metrics:
+    enabled: false
+  openshift/security:
+    enabled: false
+  robusta:
+    enabled: false
+  notion:
+    enabled: false
+  opensearch/query_assist:
+    enabled: false
+
   # Công cụ làm việc với hệ thống (cách 2, xem ai-remediation/README2.md): AI ĐỌC trạng thái/log/CPU-RAM và ĐỀ XUẤT
   # lệnh sửa lỗi. AI KHÔNG chạy được lệnh nào: propose_fix chỉ tạo nút Duyệt trên Telegram, luật nằm ở remediator
   # (policy.json). Script chỉ có trong image holmes-bridge nên toolset tự tắt ở container `holmes` thường

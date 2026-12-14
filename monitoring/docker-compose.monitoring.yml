@@ -1,24 +1,11 @@
 # ============================================================================
-# CHẾ ĐỘ "1 EC2, 2 DOCKER COMPOSE": file này chứa phần MONITORING (prometheus,
-# grafana, loki, alertmanager, holmes). Phần APP chạy ở docker-compose.app.yml
-# — CÙNG 1 EC2, nối nhau qua network dùng chung "ecommerce-shared" (xem README).
+# MONITORING cho Fresh Mart (prometheus, grafana, loki, alertmanager, holmes).
+# Fresh Mart chạy trên ECS; agent ở máy ECS (monitoring/agent/) đẩy log + số liệu về đây.
 #
-# Mọi image đều PULL từ Docker Hub (thuanperry/ecommerce-*), không build,
-# không bind-mount config nào từ host — toàn bộ config (prometheus.yml,
-# dashboard Grafana, loki-config.yml, alertmanager.yml, holmes config.yaml)
-# đã đóng gói sẵn vào image (xem Dockerfile trong từng thư mục).
+#   docker compose -f monitoring/docker-compose.monitoring.yml --env-file monitoring/.env.monitoring up -d --build
 #
-#   docker network create ecommerce-shared   # chỉ cần tạo 1 lần
-#   docker compose -f monitoring/docker-compose.monitoring.yml --env-file monitoring/.env.monitoring up -d
-#
-# monitoring/prometheus/prometheus.yml (đóng gói trong thuanperry/ecommerce-prometheus)
-# ghi thẳng tên container của app (ecommerce-backend, ecommerce-nginx-exporter,
-# ecommerce-mysqld-exporter, ecommerce-node-exporter) — gọi được vì service
-# "prometheus" join thêm network "shared". Tương tự Alloy (bên app) đẩy log
-# vào "ecommerce-loki" vì "loki" ở đây cũng join "shared".
-#
-# name: đặt tên project Compose cố định "tool-monitoring-ver-2" để
-# container/volume/network không đụng tên nếu test chung máy với 1 compose khác.
+# MONITORING_BIND_IP = IP nội bộ máy này để agent đẩy vào cổng 9090 và 3100.
+# Hai cổng này KHÔNG có mật khẩu: security group chỉ cho máy ECS vào, KHÔNG mở ra internet.
 # ============================================================================
 
 name: tool-monitoring-ver-2
@@ -30,9 +17,10 @@ x-logging: &default-logging
     max-file: "5"
 
 services:
-  # Prometheus — pull metrics từ app (cùng EC2) qua network "shared"
+  # Prometheus — nhận số liệu Fresh Mart do agent đẩy về
   prometheus:
     image: thuanperry/ecommerce-prometheus:latest
+    build: ./prometheus
     container_name: ecommerce-prometheus
     environment:
       - PROMETHEUS_RETENTION_TIME=${PROMETHEUS_RETENTION_TIME:-15d}
@@ -40,7 +28,7 @@ services:
     volumes:
       - prometheus-data:/prometheus
     ports:
-      - "127.0.0.1:9090:9090"
+      - "${MONITORING_BIND_IP:-127.0.0.1}:9090:9090"
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:9090/-/healthy"]
       interval: 30s
@@ -50,13 +38,30 @@ services:
       - alertmanager
     networks:
       - monitoringnet
-      - shared
     logging: *default-logging
     restart: unless-stopped
 
   # Alertmanager — gửi cảnh báo TELEGRAM và/hoặc MAIL
+  # Tạo chủ đề Telegram (Web / Database / Máy chủ / Giám sát) rồi thoát. Cần nhóm bật Topics
+  # và bot là quản trị viên có quyền "Manage Topics"; không có thì cảnh báo vào General.
+  telegram-topics:
+    image: thuanperry/ecommerce-telegram-topics:latest
+    build: ./telegram-topics
+    container_name: ecommerce-telegram-topics
+    environment:
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
+      - TELEGRAM_API_URL=${TELEGRAM_API_URL:-https://api.telegram.org}
+    volumes:
+      - telegram-topics:/topics
+    networks:
+      - monitoringnet
+    logging: *default-logging
+    restart: "no"
+
   alertmanager:
     image: thuanperry/ecommerce-alertmanager:latest
+    build: ./alertmanager
     container_name: ecommerce-alertmanager
     environment:
       - SMTP_HOST=${SMTP_HOST:-}
@@ -70,16 +75,19 @@ services:
       - TELEGRAM_API_URL=${TELEGRAM_API_URL:-https://api.telegram.org}
       # Token gửi kèm webhook AI (holmes-bridge bắt token cho /alert); cùng giá trị với REMEDIATOR_TOOL_TOKEN
       - AI_WEBHOOK_TOKEN=${REMEDIATOR_TOOL_TOKEN:-}
-      - ALERTMANAGER_URL=${ALERTMANAGER_URL:-http://localhost/admin/alertmanager/}
+      - ALERTMANAGER_URL=${ALERTMANAGER_URL:-http://localhost:9093/}
       # Có giá trị (http://holmes-bridge:8080/alert) = bật AI phân tích (service holmes-bridge)
       - AI_WEBHOOK_URL=${AI_WEBHOOK_URL:-}
+    depends_on:
+      telegram-topics:
+        condition: service_completed_successfully
     volumes:
       - alertmanager-data:/alertmanager
+      - telegram-topics:/topics:ro
     ports:
       - "127.0.0.1:9093:9093"
     networks:
       - monitoringnet
-      - shared
     logging: *default-logging
     restart: unless-stopped
 
@@ -95,27 +103,27 @@ services:
     logging: *default-logging
     restart: unless-stopped
 
-  # Loki — nhận log Alloy (bên app) đẩy qua network "shared"
+  # Loki — nhận log Fresh Mart do agent đẩy về
   loki:
     image: thuanperry/ecommerce-loki:latest
+    build: ./loki
     container_name: ecommerce-loki
     environment:
       - LOKI_RETENTION_PERIOD=${LOKI_RETENTION_PERIOD:-168h}
     volumes:
       - loki-data:/loki
     ports:
-      # Loopback only — chỉ để gỡ lỗi trực tiếp trên EC2 (SSM port-forward).
-      # Alloy đẩy log qua network "shared" nội bộ Docker, không qua port này.
-      - "127.0.0.1:${LOKI_PORT:-3100}:3100"
+      # Agent trên máy ECS đẩy log vào đây
+      - "${MONITORING_BIND_IP:-127.0.0.1}:3100:3100"
     networks:
       - monitoringnet
-      - shared
     logging: *default-logging
     restart: unless-stopped
 
   # Grafana — vẽ dashboard từ Prometheus + Loki (cùng compose này)
   grafana:
     image: thuanperry/ecommerce-grafana:latest
+    build: ./grafana
     container_name: ecommerce-grafana
     environment:
       - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
@@ -125,9 +133,8 @@ services:
       - GF_ANALYTICS_REPORTING_ENABLED=false
       - GF_ANALYTICS_CHECK_FOR_UPDATES=false
       - GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false
-      - GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/etc/grafana/dashboards/shop-overview.json
-      - GF_SERVER_SERVE_FROM_SUB_PATH=true
-      - GF_SERVER_ROOT_URL=${GRAFANA_ROOT_URL:-http://localhost/admin/grafana/}
+      - GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/etc/grafana/dashboards/freshmart-overview.json
+      - GF_SERVER_ROOT_URL=${GRAFANA_ROOT_URL:-http://localhost:3001/}
     volumes:
       - grafana-data:/var/lib/grafana
     ports:
@@ -142,13 +149,13 @@ services:
       - loki
     networks:
       - monitoringnet
-      - shared
     logging: *default-logging
     restart: unless-stopped
 
   # HolmesGPT — AI điều tra sự cố (chạy theo lệnh, profile "ai")
   holmes:
     image: thuanperry/ecommerce-holmes:latest
+    build: ./holmes
     profiles: ["ai"]
     environment:
       - MODEL=bedrock/${BEDROCK_MODEL_ID:-us.anthropic.claude-sonnet-4-5-20250929-v1:0}
@@ -172,6 +179,7 @@ services:
   # Bật: đặt AI_WEBHOOK_URL=http://holmes-bridge:8080/alert trong .env.monitoring
   holmes-bridge:
     image: thuanperry/ecommerce-holmes-bridge:latest
+    build: ../ai-remediation/holmes-bridge
     container_name: ecommerce-holmes-bridge
     profiles: ["ai"]
     environment:
@@ -180,6 +188,10 @@ services:
       - TELEGRAM_API_URL=${TELEGRAM_API_URL:-https://api.telegram.org}
       - PROMETHEUS_URL=http://prometheus:9090
       - AI_SEVERITIES=${AI_SEVERITIES:-critical,warning}
+      # true = chỉ gọi AI khi gõ /ai trong nhóm (không tự phân tích). Không có tác dụng khi đã bật REMEDIATOR_URL.
+      - AI_ON_DEMAND=${AI_ON_DEMAND:-true}
+      # Mã tài khoản Telegram được gõ /ai (cách nhau dấu phẩy); trống = mọi người trong nhóm
+      - AI_ALLOWED_IDS=${AI_ALLOWED_IDS:-}
       - AI_MAX_PER_HOUR=${AI_MAX_PER_HOUR:-6}
       - AI_MAX_STEPS=${AI_MAX_STEPS:-15}
       # Có giá trị (http://remediator:8090) = AI được ĐỀ XUẤT lệnh sửa lỗi (người duyệt trên Telegram). Trống = tắt.
@@ -198,6 +210,8 @@ services:
       - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
       - AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN:-}
       - LITELLM_TELEMETRY=False
+    volumes:
+      - telegram-topics:/topics:ro
     depends_on:
       - prometheus
       - loki
@@ -214,8 +228,9 @@ services:
   # Nằm trên mạng "dockernet" (internal, không ra internet), chỉ remediator vào được.
   docker-proxy:
     image: thuanperry/ecommerce-docker-proxy:latest
+    build: ../ai-remediation/docker-proxy
     container_name: ecommerce-docker-proxy
-    profiles: ["ai"]
+    profiles: ["remediation"]   # riêng khỏi "ai": remediator giành đọc tin Telegram với chế độ gõ /ai
     environment:
       - ALLOW_PREFIX=ecommerce-
       - DENY_CONTAINERS=ecommerce-holmes-bridge,ecommerce-remediator,ecommerce-docker-proxy,ecommerce-alloy-docker-proxy
@@ -235,8 +250,9 @@ services:
   # Luật nằm trong ai-remediation/remediator/policy.json (đóng gói vào image). Audit: volume remediator-audit.
   remediator:
     image: thuanperry/ecommerce-remediator:latest
+    build: ../ai-remediation/remediator
     container_name: ecommerce-remediator
-    profiles: ["ai"]
+    profiles: ["remediation"]   # riêng khỏi "ai": remediator giành đọc tin Telegram với chế độ gõ /ai
     environment:
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
       - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
@@ -270,13 +286,11 @@ networks:
   dockernet:
     driver: bridge
     internal: true
-  shared:
-    external: true
-    name: ecommerce-shared
 
 volumes:
   prometheus-data:
   alertmanager-data:
+  telegram-topics:
   loki-data:
   grafana-data:
   remediator-audit:

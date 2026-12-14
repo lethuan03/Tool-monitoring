@@ -1146,8 +1146,10 @@ def end_session(uid, why="người dùng kết thúc", quiet_if_none=False):
 def handle_ai_command(policy, arg, uid):
     a = (arg or "").strip()
     low = a.lower()
-    if low in ("off", "stop", "exit", "end", "thoat", "thoát", "dong", "đóng"):
+    if low in ("off", "stop", "exit", "end", "thoat", "thoát", "dong", "đóng", "dung", "dừng"):
         return end_session(uid)
+    if low in ("start", "on", "bat", "bật"):   # "/ai start" = "/ai", không gửi chữ "start" cho AI
+        a = ""
     if low == "reset":
         if not session_sid():
             return tg_send("ℹ️ Không có phiên AI nào đang mở. Gõ <code>/ai</code> để bắt đầu.")
@@ -1363,7 +1365,7 @@ def handle_message(policy, msg):
     """Lệnh gõ trong chat: /restart|/start|/logs <container>, /help, /stop [tên_cảnh_báo].
     Chỉ nhận từ đúng chat/người duyệt; người lạ gõ lệnh bị ghi audit và bỏ qua."""
     text = (msg.get("text") or "").strip()
-    ai_cmd = re.fullmatch(r"/(?:ai|exit|thoat)(?:@\w+)?(?:\s+(.{1,500}))?", text, re.S)
+    ai_cmd = re.fullmatch(r"/(?:ai|end|exit|thoat)(?:@\w+)?(?:\s+(.{1,500}))?", text, re.S)
     m = re.fullmatch(r"/(stop|restart|start|logs|status|help)(?:@\w+)?(?:\s+(\S{1,80}))?", text)
     d = re.fullmatch(r"docker\s+([A-Za-z][\w-]{0,20})(?:\s+(.{0,150}))?", text, re.IGNORECASE)
     cid = str((msg.get("chat") or {}).get("id", ""))
@@ -1374,7 +1376,7 @@ def handle_message(policy, msg):
             audit("unauthorized_command", approver=uid, why="sai chat hoặc không nằm trong REMEDIATOR_APPROVER_IDS")
             return
         cmd_word = text.split()[0].lstrip("/").split("@")[0].lower()
-        if cmd_word in ("exit", "thoat"):
+        if cmd_word in ("end", "exit", "thoat"):
             return end_session(uid)
         return handle_ai_command(policy, ai_cmd.group(1), uid)
     if not m and not d:

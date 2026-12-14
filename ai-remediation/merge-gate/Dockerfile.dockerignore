@@ -7,4 +7,8 @@
 !merge-gate/views.py
 !merge-gate/scope.py
 !merge-gate/runner.py
+!merge-gate/logfilter.py
+!merge-gate/cireport.py
+!merge-gate/codepipeline.py
 !merge-gate/rules.md
+!merge-gate/knowledge.md

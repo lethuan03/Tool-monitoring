@@ -1,5 +1,5 @@
 {{/*
-  MẪU TIN NHẮN TELEGRAM — Shop Demo. Cùng nội dung với mẫu mail (email.tmpl).
+  MẪU TIN NHẮN TELEGRAM — Fresh Mart. Cùng nội dung với mẫu mail (email.tmpl).
   Telegram chỉ cho vài thẻ HTML: <b> <i> <code> <pre> <a>, nên chữ lấy từ luật được
   escape bằng `| html` (ví dụ "<tên service>" trong mô tả sẽ không làm hỏng tin nhắn).
   Không dùng được màu,
@@ -26,5 +26,5 @@ Mức độ: {{ .CommonLabels.severity | toUpper }}
 <b>Nơi bị:</b> {{ if .Labels.instance }}<code>{{ .Labels.instance }}</code>{{ else }}toàn hệ thống{{ end }}{{ if .Labels.job }} (job: {{ .Labels.job }}){{ end }}
 <b>Nên làm gì:</b> {{ .Annotations.description | html }}
 {{ end }}
-<i>Shop Demo · Alertmanager. Chưa hết sẽ nhắc lại mỗi 1 tiếng.</i>
+<i>Fresh Mart · Alertmanager. Chưa hết sẽ nhắc lại mỗi 1 tiếng.</i>
 {{- end }}

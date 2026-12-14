@@ -9,7 +9,7 @@
 ARG HOLMES_IMAGE=thuanperry/ecommerce-holmes:latest
 FROM ${HOLMES_IMAGE}
 
-COPY bridge.py /app/bridge.py
+COPY bridge.py ondemand.py /app/
 # Runbook markdown theo alertname, chèn vào prompt để AI điều tra nhanh hơn
 COPY runbooks /app/runbooks
 # Công cụ cho AI (cách 2): holmes gọi qua toolset "remediation/tools" trong config.yaml của image holmes

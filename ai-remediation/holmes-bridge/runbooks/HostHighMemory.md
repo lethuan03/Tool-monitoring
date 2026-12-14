@@ -1,14 +1,10 @@
-# HostHighMemory — RAM máy chủ trên 90%
-Hết RAM thì Linux giết process (thường là MySQL).
+# HostHighMemory — RAM máy ECS trên 90%
 
 ## Điều tra trước (chỉ đọc)
-1. PromQL: `100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)`.
-2. RAM backend: `process_resident_memory_bytes{job="backend"}` có tăng mãi (rò rỉ)?
-3. LogQL: `{service="db"} |= "Out of memory"`; số lần khởi động lại: `mysql_global_status_uptime`.
+1. PromQL: `process_resident_memory_bytes{job="freshmart"}` có tăng mãi (rò rỉ)?
 
 ## Nguyên nhân thường gặp
-- Backend rò RAM. Prometheus/Loki giữ nhiều dữ liệu. Máy quá nhỏ so với số container.
+- Web rò RAM. Đang deploy blue/green. Máy quá nhỏ.
 
-## Hành động có thể đề xuất (action_id)
-- Backend rò RAM rõ ràng: `restart_container` -> `ecommerce-backend`.
-- Còn lại: chẩn đoán, KHÔNG restart db.
+## Hướng xử lý (người vận hành làm tay)
+- Rò RAM rõ ràng: dừng task để ECS tạo task mới, rồi sửa code.

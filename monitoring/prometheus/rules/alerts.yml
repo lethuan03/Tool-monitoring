@@ -15,6 +15,7 @@
 # Telegram và/hoặc gửi mail (README mục 7.14, 7.15). Giải thích luật: README mục 7.11.
 #
 # severity: critical = hỏng thật, phải xử lý ngay; warning = sắp có chuyện, xem trong ngày.
+# nhom: chủ đề Telegram nhận cảnh báo (web | database | maychu | giamsat, xem monitoring/telegram-topics/).
 
 groups:
   # ---------- 1. Có thành phần nào chết không? ----------
@@ -26,73 +27,86 @@ groups:
         for: 1m
         labels:
           severity: critical
+          nhom: giamsat
         annotations:
-          summary: "Prometheus không lấy được số từ {{ $labels.job }} ({{ $labels.instance }})"
-          description: "Target {{ $labels.instance }} không trả lời hơn 1 phút. Kiểm tra: docker compose ps xem container nào không Up, rồi docker compose logs <tên service đó>."
+          summary: "Không lấy được số từ {{ $labels.job }} ({{ $labels.instance }})"
+          description: "Target {{ $labels.instance }} không trả lời hơn 1 phút."
 
-      - alert: NginxDown
-        # Exporter còn sống nhưng không đọc được stub_status của nginx
-        expr: nginx_up == 0
+      - alert: AgentDown
+        # Số được ĐẨY về: agent chết thì số biến mất chứ không có up = 0
+        expr: absent_over_time(up{job="node"}[2m])
         for: 1m
         labels:
           severity: critical
+          nhom: giamsat
         annotations:
-          summary: "nginx-exporter không đọc được nginx"
-          description: "nginx có thể đã chết hoặc cấu hình lỗi. Khách không vào được web. Kiểm tra: docker compose logs nginx."
+          summary: "Mất tín hiệu từ máy ECS của Fresh Mart"
+          description: "Máy ECS tắt, agent fm-alloy dừng, hoặc mạng tới máy monitoring bị chặn. Kiểm tra EC2 và: docker logs fm-alloy."
 
-      - alert: MySQLDown
-        # Exporter còn sống nhưng không đăng nhập được MySQL
-        expr: mysql_up == 0
+      - alert: FreshMartDown
+        # Không còn container web nào trả số. "and on()": agent chết thì chỉ báo AgentDown.
+        expr: absent(up{job="freshmart"} == 1) and on() count(up{job="node"})
+        for: 2m
+        labels:
+          severity: critical
+          nhom: web
+        annotations:
+          summary: "Không có container web Fresh Mart nào đang chạy"
+          description: "Xem ECS service freshmart-bg-service: Events và Stopped reason của task. Nếu vừa deploy, xem log job CD trên GitHub Actions."
+
+      - alert: PostgresDown
+        expr: pg_up == 0
         for: 1m
         labels:
           severity: critical
+          nhom: database
         annotations:
-          summary: "mysqld-exporter không kết nối được MySQL"
-          description: "MySQL có thể đã chết, hết kết nối, hoặc sai mật khẩu user exporter. Đặt hàng sẽ lỗi. Kiểm tra: docker compose logs db."
+          summary: "Không kết nối được RDS PostgreSQL"
+          description: "RDS dừng, hết kết nối, security group đổi, hoặc sai mật khẩu user giám sát. Web sẽ lỗi nếu RDS thật sự chết."
 
   # ---------- 2. Khách dùng web có bị lỗi / chậm không? ----------
   - name: ung-dung
     rules:
       - alert: High5xxRate
-        # Tỉ lệ request lỗi 5xx trên tổng request (bỏ /health và /metrics), trong 1 phút gần nhất.
-        # Điều kiện "> 0.1 request/giây" để lúc vắng khách, 1 lỗi lẻ không thành 100%.
+        # Tỉ lệ request lỗi 5xx trong 1 phút. Điều kiện "> 0.1 request/giây" để lúc vắng khách, 1 lỗi lẻ không thành 100%.
         expr: |
           (
-            sum(rate(http_requests_total{job="backend",route!~"/health|/metrics",status_code=~"5.."}[1m]))
+            sum(rate(http_requests_total{job="freshmart",status_code=~"5.."}[1m]))
             /
-            sum(rate(http_requests_total{job="backend",route!~"/health|/metrics"}[1m]))
+            sum(rate(http_requests_total{job="freshmart"}[1m]))
           ) > 0.05
           and
-          sum(rate(http_requests_total{job="backend",route!~"/health|/metrics"}[1m])) > 0.1
+          sum(rate(http_requests_total{job="freshmart"}[1m])) > 0.1
         for: 1m
         labels:
           severity: critical
+          nhom: web
         annotations:
           summary: "Hơn 5% request bị lỗi 5xx ({{ $value | humanizePercentage }})"
-          description: "Backend đang trả lỗi máy chủ. Xem dashboard Shop Logs, lọc level=error để biết route nào, lỗi gì."
+          description: "Web đang trả lỗi máy chủ. Xem dashboard Fresh Mart Logs, lọc level=error để biết route nào, lỗi gì. Nếu bắt đầu ngay sau deploy, cân nhắc quay lại bản trước."
 
       - alert: HighLatencyP95
-        # 95% request phải xong dưới 1 giây; quá thì khách bắt đầu thấy chậm
         expr: |
           histogram_quantile(0.95,
-            sum by (le) (rate(http_request_duration_seconds_bucket{job="backend",route!~"/health|/metrics"}[1m]))
+            sum by (le) (rate(http_request_duration_seconds_bucket{job="freshmart",route!="static"}[1m]))
           ) > 1
         for: 1m
         labels:
           severity: warning
+          nhom: web
         annotations:
           summary: "Web chậm: 5% request chậm nhất mất hơn {{ $value | humanizeDuration }}"
-          description: "Thường do MySQL chậm hoặc máy chủ quá tải. Xem các ô CPU/RAM máy chủ và Query MySQL trên dashboard."
+          description: "Thường do RDS chậm hoặc máy ECS quá tải. Xem ô CPU/RAM và kết nối PostgreSQL trên dashboard."
 
-      - alert: MySQLTooManyConnections
-        # Dùng quá 80% số kết nối tối đa; chạm 100% là app không lấy được kết nối
-        expr: mysql_global_status_threads_connected / mysql_global_variables_max_connections > 0.8
+      - alert: PostgresTooManyConnections
+        expr: sum(pg_stat_database_numbackends) / max(pg_settings_max_connections) > 0.8
         for: 1m
         labels:
           severity: warning
+          nhom: database
         annotations:
-          summary: "MySQL đã dùng {{ $value | humanizePercentage }} số kết nối tối đa"
-          description: "Sắp hết kết nối. Tìm ai đang giữ kết nối: docker exec -it ecommerce-db mysql -uroot -p, rồi SHOW PROCESSLIST."
+          summary: "PostgreSQL đã dùng {{ $value | humanizePercentage }} số kết nối tối đa"
+          description: "Sắp hết kết nối. Xem ai đang giữ kết nối: SELECT usename, state, count(*) FROM pg_stat_activity GROUP BY 1,2."
 
   # ---------- 3. Máy chủ còn đủ sức không? (số từ node-exporter) ----------
   - name: may-chu
@@ -102,6 +116,7 @@ groups:
         for: 1m
         labels:
           severity: warning
+          nhom: maychu
         annotations:
           summary: "CPU máy chủ trên 90% suốt 1 phút ({{ $value | printf \"%.0f\" }}%)"
           description: "Máy đang quá tải. Xem container nào ăn CPU: docker stats."
@@ -111,9 +126,10 @@ groups:
         for: 1m
         labels:
           severity: warning
+          nhom: maychu
         annotations:
           summary: "RAM máy chủ đã dùng trên 90% ({{ $value | printf \"%.0f\" }}%)"
-          description: "Hết RAM thì Linux sẽ giết bớt chương trình (thường là MySQL). Xem: docker stats."
+          description: "Hết RAM thì Linux sẽ giết bớt chương trình (thường là container web). Xem: docker stats."
 
       - alert: HostDiskAlmostFull
         expr: |
@@ -122,6 +138,7 @@ groups:
         for: 1m
         labels:
           severity: warning
+          nhom: maychu
         annotations:
           summary: "Ổ đĩa / đã dùng {{ $value | printf \"%.0f\" }}%"
           description: "Còn ít chỗ trống. Dọn: docker system df để xem, docker image prune để xoá image cũ."
@@ -133,6 +150,7 @@ groups:
         for: 1m
         labels:
           severity: critical
+          nhom: maychu
         annotations:
           summary: "Ổ đĩa / gần đầy: {{ $value | printf \"%.0f\" }}%"
-          description: "Đầy ổ là MySQL, Loki, Prometheus không ghi được nữa. Phải dọn ngay."
+          description: "Đầy ổ là web, Docker không ghi được nữa. Phải dọn ngay."

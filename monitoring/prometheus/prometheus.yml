@@ -1,4 +1,5 @@
-# Prometheus: pulls ("kéo") metrics from every target on the internal Docker network.
+# Prometheus: tự kéo số của chính monitoring; số của Fresh Mart do agent trên máy ECS ĐẨY vào
+# (/api/v1/write, job: freshmart, node, postgres). Xem monitoring/agent/.
 global:
   scrape_interval: 15s
   scrape_timeout: 10s
@@ -15,31 +16,9 @@ alerting:
         - targets: ["alertmanager:9093"]
 
 scrape_configs:
-  # Prometheus itself
   - job_name: prometheus
     static_configs:
       - targets: ["localhost:9090"]
-
-  # Web app (Express) — exposes /metrics natively via prom-client
-  - job_name: backend
-    metrics_path: /metrics
-    static_configs:
-      - targets: ["backend:3000"]
-
-  # Nginx — via nginx-prometheus-exporter reading stub_status
-  - job_name: nginx
-    static_configs:
-      - targets: ["nginx-exporter:9113"]
-
-  # MySQL — via mysqld-exporter
-  - job_name: mysql
-    static_configs:
-      - targets: ["mysqld-exporter:9104"]
-
-  # Máy chủ (CPU, RAM, ổ đĩa) — via node-exporter
-  - job_name: node
-    static_configs:
-      - targets: ["node-exporter:9100"]
 
   # Alertmanager — để luật TargetDown báo cả khi chính Alertmanager chết
   - job_name: alertmanager

@@ -33,6 +33,8 @@ sys.path.insert(0, HERE)
 sys.path.append(os.path.join(os.path.dirname(HERE), "ci-logs"))  # trong image, fetch_logs.py nằm cạnh file này
 import ai  # noqa: E402
 import chat  # noqa: E402
+import cireport  # noqa: E402
+import codepipeline  # noqa: E402
 import fetch_logs  # noqa: E402
 import runner  # noqa: E402
 import scope as scoping  # noqa: E402
@@ -87,11 +89,21 @@ def load_config(env):
                                          "CI_LOG_KEEP_DAYS": env.get("CI_LOG_KEEP_DAYS", "")})
     except fetch_logs.ConfigError as e:
         raise ConfigError(str(e).replace("GITHUB_TOKEN", "GATE_GITHUB_TOKEN")) from None
-    github["workflow"] = CI_WORKFLOW  # chỉ kéo log của CI, không lấy log chạy thử ai-test
+    # GATE_PR=off: chỉ báo lỗi CI/CD và trả lời chat; không kiểm nhánh, không tạo PR, không merge
+    pr_gate = clean("GATE_PR").lower() != "off"
+    if pr_gate:
+        github["workflow"] = CI_WORKFLOW  # chỉ kéo log của CI, không lấy log chạy thử ai-test
     cfg = {
         "github": github,
+        "pr_gate": pr_gate,
         "ci_logs": bool(env.get("CI_LOG_DIR")),
+        "ci_chat": clean("GATE_CI_CHAT_ID"),  # nhóm Telegram (đã bật Topics) nhận báo cáo CI hỏng; trống = tắt
         "repo": github["repo"],
+        # CodePipeline: tên pipeline cần theo dõi (trống = tắt) và khoá IAM CHỈ ĐỌC
+        "codepipeline": clean("GATE_CODEPIPELINE"),
+        "cp_region": clean("GATE_CODEPIPELINE_REGION", "ap-southeast-1"),
+        "cp_key": clean("GATE_CODEPIPELINE_ACCESS_KEY_ID"),
+        "cp_secret": clean("GATE_CODEPIPELINE_SECRET_ACCESS_KEY"),
         "base": env.get("GATE_BASE_BRANCH") or "main",
         "mode": "execute" if clean("GATE_MODE").lower() == "execute" else "dry-run",
         "ai": "bedrock" if clean("GATE_AI").lower() == "bedrock" else "off",
@@ -158,8 +170,10 @@ class GitHub:
 class Telegram:
     def __init__(self, token, chat_id, api):
         self.token, self.chat, self.api = token, chat_id, api
+        self.last_error = ""  # lời giải thích của Telegram ở lần gọi lỗi gần nhất
 
     def call(self, method, body, timeout=40):
+        self.last_error = ""
         req = urllib.request.Request(f"{self.api}/bot{self.token}/{method}", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
         try:
@@ -167,6 +181,10 @@ class Telegram:
                 return json.load(r).get("result")
         except urllib.error.HTTPError as e:
             log.error("Telegram %s từ chối (HTTP %s)", method, e.code)
+            try:
+                self.last_error = str(json.load(e).get("description", ""))[:200]
+            except (ValueError, OSError):
+                pass
         except Exception as e:  # không in URL: URL chứa token
             log.error("Telegram %s lỗi mạng: %s", method, type(e).__name__)
         return None
@@ -177,8 +195,18 @@ class Telegram:
             body["reply_markup"] = {"inline_keyboard": [buttons[i:i + 2] for i in range(0, len(buttons), 2)]}
         return body
 
-    def send(self, text, buttons=None):
-        return (self.call("sendMessage", self._message(text, buttons), timeout=20) or {}).get("message_id")
+    def send(self, text, buttons=None, chat=None, thread=None):
+        """chat: gửi tới chat khác (mặc định chat chính); thread: mã chủ đề trong nhóm bật Topics."""
+        body = self._message(text, buttons)
+        if chat:
+            body["chat_id"] = chat
+        if thread:
+            body["message_thread_id"] = thread
+        return (self.call("sendMessage", body, timeout=20) or {}).get("message_id")
+
+    def create_topic(self, chat, name):
+        """Tạo chủ đề trong nhóm bật Topics. Trả mã chủ đề, hoặc None (nhóm không bật Topics / bot thiếu quyền)."""
+        return (self.call("createForumTopic", {"chat_id": chat, "name": name[:128]}, timeout=15) or {}).get("message_thread_id")
 
     def edit(self, message_id, text):
         self.call("editMessageText", {**self._message(text, None), "message_id": message_id}, timeout=15)
@@ -263,18 +291,20 @@ def saved_key(scenario):
 
 
 # ---------------------------------------------------------------- cổng
-class Gate(chat.ChatMixin):
+class Gate(chat.ChatMixin, cireport.CiReportMixin, codepipeline.CodePipelineMixin):
     def __init__(self, cfg, github, telegram, model=None, clock=time.time):
         self.cfg, self.gh, self.tg, self.model, self.clock = cfg, github, telegram, model, clock
         self.state = {"initialized": False, "branches": {}, "pending": {}, "reviews": [], "chat_calls": [],
-                      "saved": [], "waiting": [], "session": None, "secret": ""}
+                      "saved": [], "waiting": [], "ci_reports": [], "cp_seen": [], "topics": {}, "ci_recent": {}, "ci_talk": {}, "session": None, "secret": ""}
         if os.path.exists(cfg["state_file"]):
             with open(cfg["state_file"], encoding="utf-8") as f:
                 self.state.update(json.load(f))
         if not self.state["secret"]:
             self.state["secret"] = secrets.token_hex(32)
         self.secret = (cfg["secret"] or self.state["secret"]).encode()
+        self.aws_clients = None  # tạo khi cần (boto3)
         self.logged_runs = set()  # lần chạy CI đã kéo đủ log (chỉ nhớ trong phiên chạy)
+        self.topic_failed = set()  # nhóm lỗi chưa tạo được chủ đề (chỉ nhớ trong phiên chạy)
 
     def save(self):
         folder = os.path.dirname(os.path.abspath(self.cfg["state_file"]))
@@ -348,6 +378,9 @@ class Gate(chat.ChatMixin):
                     self.tg.clear_buttons(p["message_id"])
 
     def tick(self):
+        if not self.cfg["pr_gate"]:
+            self.pull_ci_logs()
+            return
         self.expire_pending()
         self.sync_branches()
         self.save_merged()
@@ -356,14 +389,20 @@ class Gate(chat.ChatMixin):
             self.advance(name)
 
     def pull_ci_logs(self):
-        """CI hỏng -> tải log THÔ của job hỏng về đĩa, xoá log quá hạn (chỉ đọc GitHub, không AI, không nhắn tin)."""
+        """CI hỏng -> tải log THÔ của job hỏng về đĩa, xoá log quá hạn, rồi (nếu bật) lọc và báo theo nhóm lỗi.
+
+        Chỉ đọc GitHub; không gọi AI. Báo cáo chỉ là tin nhắn vào nhóm GATE_CI_CHAT_ID, không có nút bấm."""
         if not self.cfg["ci_logs"]:
             return
         try:
             fetch_logs.cleanup(self.cfg["github"], now=self.clock())
-            fetch_logs.fetch(self.cfg["github"], now=self.clock(), seen=self.logged_runs)
+            saved, _ = fetch_logs.fetch(self.cfg["github"], now=self.clock(), seen=self.logged_runs)
+            self.queue_ci_reports(saved)
         except (OSError, ValueError, KeyError, http.client.HTTPException) as e:  # không được làm hỏng việc kiểm
             log.warning("Không kéo được log CI: %s", type(e).__name__)
+        self.pull_pipeline_logs()
+        if self.cfg["ci_chat"]:
+            self.send_ci_reports()
 
     def advance(self, name):
         """Đẩy 1 nhánh đi qua các bước cho tới khi phải chờ."""
@@ -932,6 +971,8 @@ def main():
     gate = Gate(cfg, GitHub(cfg["github"]), telegram, model)
     gate.save()
     log.info("merge-gate chạy: repo=%s mode=%s ai=%s", cfg["repo"], cfg["mode"], cfg["ai"])
+    log.info("CodePipeline: %s", f"theo dõi {cfg['codepipeline']} ({cfg['cp_region']})" if cfg["codepipeline"]
+             else "tắt (chưa đặt GATE_CODEPIPELINE)")
     offset, next_poll = skip_backlog(telegram), 0.0
     while True:
         if time.time() >= next_poll:

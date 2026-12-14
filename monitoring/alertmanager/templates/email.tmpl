@@ -1,5 +1,5 @@
 {{/*
-  MẪU MAIL CẢNH BÁO — Shop Demo
+  MẪU MAIL CẢNH BÁO — Fresh Mart
   Mỗi mail = 1 nhóm cảnh báo cùng tên luật. Có 2 loại:
     - SỰ CỐ       (status = firing):   nền đỏ (critical) hoặc cam (warning)
     - ĐÃ KHẮC PHỤC (status = resolved): nền xanh
@@ -8,7 +8,7 @@
 */}}
 
 {{ define "shop.email.subject" -}}
-{{ if eq .Status "firing" }}[SỰ CỐ]{{ else }}[ĐÃ KHẮC PHỤC]{{ end }}[{{ .CommonLabels.severity | toUpper }}] {{ .CommonLabels.alertname }}{{ if gt (len .Alerts.Firing) 1 }} ({{ len .Alerts.Firing }} nơi){{ end }} - Shop Demo
+{{ if eq .Status "firing" }}[SỰ CỐ]{{ else }}[ĐÃ KHẮC PHỤC]{{ end }}[{{ .CommonLabels.severity | toUpper }}] {{ .CommonLabels.alertname }}{{ if gt (len .Alerts.Firing) 1 }} ({{ len .Alerts.Firing }} nơi){{ end }} - Fresh Mart
 {{- end }}
 
 {{ define "shop.email.time" -}}
@@ -43,7 +43,7 @@
   {{ end }}
 
   <tr><td style="padding:16px 20px;font-size:13px;color:#6b7280;">
-    Xem chi tiết: dashboard <b>Shop Overview</b> (bảng "Luật đang bị phạm") và <b>Shop Logs</b> trên Grafana.<br>
+    Xem chi tiết: dashboard <b>Fresh Mart Overview</b> (bảng "Luật đang bị phạm") và <b>Fresh Mart Logs</b> trên Grafana.<br>
     Mail tự động từ Alertmanager. Sự cố chưa hết sẽ được nhắc lại mỗi 1 tiếng.
   </td></tr>
 </table>

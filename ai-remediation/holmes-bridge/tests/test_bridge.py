@@ -417,7 +417,7 @@ class KnowledgeTests(unittest.TestCase):
         with open(os.path.join(repo, "monitoring", "prometheus", "prometheus.yml"), encoding="utf-8") as f:
             cls.prom = f.read()
         containers = set()
-        for compose in (os.path.join(repo, "webapp", "docker-compose.app.yml"), os.path.join(repo, "monitoring", "docker-compose.monitoring.yml")):
+        for compose in (os.path.join(repo, "monitoring", "docker-compose.monitoring.yml"),):
             with open(compose, encoding="utf-8") as f:
                 containers |= set(re.findall(r"container_name:\s*(\S+)", f.read()))
         cls.containers = containers
@@ -432,7 +432,7 @@ class KnowledgeTests(unittest.TestCase):
     def test_every_prometheus_job_mentioned_exists(self):
         jobs = set(re.findall(r"job_name:\s*(\S+)", self.prom))
         for job in re.findall(r"^\|[^|]*\|\s*`([a-z]+)`[^|]*\(?", self.text, re.M):
-            if job in ("backend", "nginx", "mysql", "node", "prometheus", "alertmanager"):
+            if job in ("prometheus", "alertmanager"):
                 self.assertIn(job, jobs, job)
 
     def test_every_action_mentioned_exists_in_policy(self):

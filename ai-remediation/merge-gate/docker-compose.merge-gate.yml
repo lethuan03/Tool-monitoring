@@ -12,6 +12,8 @@ services:
     env_file: .env.mergegate
     environment:
       CI_LOG_DIR: /logs                 # có biến này thì bot kéo log của job CI hỏng
+      # Fresh Mart: chỉ báo lỗi CI/CD + chat. Phần kiểm PR viết cho app tạm, và merge vào main là deploy thật.
+      GATE_PR: "off"
     volumes:
       - merge-gate-state:/state
       - ../ci-logs/data:/logs           # log thô nằm trên máy bạn: ai-remediation/ci-logs/data/

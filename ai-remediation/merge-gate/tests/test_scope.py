@@ -105,6 +105,7 @@ class ScopeTest(unittest.TestCase):
     def test_changed_lines(self):
         self.assertEqual(scope.changed_lines("@@ -3,3 +3,3 @@\n a\n-b\n+c\n d"), {4})
 
+    @unittest.skip("app tạm webapp/ đã gỡ; viết lại khi merge-gate chuyển sang Fresh Mart")
     def test_real_repo_feature_files_exist_and_routes_found(self):
         repo = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 

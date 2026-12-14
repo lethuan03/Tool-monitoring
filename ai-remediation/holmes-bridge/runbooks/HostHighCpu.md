@@ -1,13 +1,11 @@
-# HostHighCpu — CPU máy chủ trên 90%
+# HostHighCpu — CPU máy ECS trên 90%
 
 ## Điều tra trước (chỉ đọc)
-1. PromQL: `100 * (1 - avg(rate(node_cpu_seconds_total{mode="idle"}[1m])))`.
-2. CPU backend: `rate(process_cpu_seconds_total{job="backend"}[1m])`; lưu lượng `sum(rate(http_requests_total[1m]))`.
-3. LogQL: có vòng lặp lỗi/restart liên tục? `{job="docker", level="error"}`.
+1. PromQL: `rate(process_cpu_seconds_total{job="freshmart"}[1m])` — web hay tiến trình khác?
+2. PromQL: tốc độ request.
 
 ## Nguyên nhân thường gặp
-- Lưu lượng cao hoặc đang chạy load test. Backend kẹt vòng lặp. Alloy/Loki xử lý log bùng nổ do lỗi lặp.
+- Lượng truy cập tăng. Đang deploy blue/green (hai bản cùng chạy).
 
-## Hành động có thể đề xuất (action_id)
-- Một container kẹt CPU cao không có lưu lượng tương ứng: `restart_container` cho container đó (nếu được phép).
-- Do lưu lượng thật: chỉ chẩn đoán (cần tăng cấu hình máy).
+## Hướng xử lý (người vận hành làm tay)
+- Chờ nếu đang deploy; nếu không, tăng cỡ máy hoặc số máy.

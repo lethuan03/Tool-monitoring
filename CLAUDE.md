@@ -29,15 +29,15 @@ Nếu không chắc một lệnh có tốn tiền hay không → **coi là có v
 
 ## Được phép (an toàn, không tốn tiền)
 - Đọc / sửa code, tài liệu, cấu hình trong repo (trừ file `.env*` thật).
-- Chạy test cục bộ: `npm test` trong `webapp/backend/`; `node --test webapp/frontend/tests/tools.test.js`; `python -m unittest discover -s ai-remediation/<remediator|holmes-bridge|docker-proxy>/tests`.
+- Chạy test cục bộ: `python -m unittest discover -s ai-remediation/<remediator|holmes-bridge|docker-proxy>/tests`.
 - Kiểm tra cú pháp tĩnh, lint, đọc `git status`/`git diff`/`git log`.
 - Build image Docker **cục bộ** (`docker build`) khi cần, không push.
 - Chạy sandbox test cục bộ: `python ai-remediation/sandbox/run_sandbox.py` rồi `python ai-remediation/sandbox/run_sandbox.py down` (xem ngoại lệ ở trên).
 
 ## Tổng quan project (để làm việc nhanh)
-- **Shop demo** thương mại điện tử 3 tầng: `webapp/frontend/` (HTML/JS tĩnh) · `webapp/backend/` (Node.js REST API, `prom-client`, session admin) · `webapp/mysql/` (MySQL 8), đứng sau `webapp/nginx/`.
-- **Monitoring**: Prometheus (số liệu) + Alloy → Loki (log) + Grafana (dashboard) + Alertmanager (Telegram/mail) + HolmesGPT (AI điều tra, gọi AWS Bedrock — tốn phí).
-- Triển khai: 1 EC2, 2 file compose (`webapp/docker-compose.app.yml`, `monitoring/docker-compose.monitoring.yml`, mỗi file cạnh `.env` của nó), image trên Docker Hub `thuanperry/ecommerce-*`, nối nhau qua network `ecommerce-shared`.
+- Giám sát **Fresh Mart** (repo riêng `freshmart`: Express + EJS + PostgreSQL, ECS EC2 + RDS, deploy blue/green bằng GitHub Actions). App demo `webapp/` cũ đã gỡ.
+- **Monitoring**: Prometheus (nhận số do agent đẩy) + Loki (log) + Grafana + Alertmanager (Telegram/mail) + HolmesGPT (AI điều tra, gọi AWS Bedrock — tốn phí).
+- `monitoring/agent/`: Alloy chạy trên máy ECS. Cài đặt: `monitoring/README-FRESHMART.md`.
 - Tài liệu: `README.md` (đầy đủ), `TRA-CUU-NHANH.md` (port/link/lệnh), `ai-remediation/README2.md` (phần mở rộng: runbook cho AI + remediator đề xuất/duyệt/audit lệnh sửa lỗi). Mỗi thay đổi thuộc phần mở rộng này phải cập nhật `README2.md`.
 - Luật lệnh/container AI được đề xuất: `ai-remediation/remediator/policy.json` (không nới luật nếu người dùng chưa bảo).
 

@@ -1,15 +1,12 @@
-# HighLatencyP95 — 5% request chậm nhất mất hơn 1 giây
+# HighLatencyP95 — web phản hồi chậm
 
 ## Điều tra trước (chỉ đọc)
-1. p95 theo route: `histogram_quantile(0.95, sum by (le, route) (rate(http_request_duration_seconds_bucket{route!~"/health|/metrics"}[5m])))`.
-2. MySQL: `rate(mysql_global_status_slow_queries[5m])`, `mysql_global_status_threads_connected`.
-3. Máy chủ: CPU, RAM, `nodejs_eventloop_lag_seconds`.
-4. LogQL: `{service="backend"} | json | duration_ms > 500`.
+1. PromQL: `histogram_quantile(0.95, sum by (le, route) (rate(http_request_duration_seconds_bucket{job="freshmart",route!="static"}[5m])))`.
+2. LogQL: `{service="app"} | duration_ms > 1000`.
+3. PromQL: CPU máy ECS và số kết nối PostgreSQL.
 
 ## Nguyên nhân thường gặp
-- Query MySQL chậm / gần hết kết nối. Máy chủ quá tải. Event loop Node bị chặn. Lưu lượng tăng đột biến.
+- Truy vấn chậm ở một trang. RDS quá tải. Máy ECS hết CPU.
 
-## Hành động có thể đề xuất (action_id)
-- Thường chỉ chẩn đoán.
-- Event loop lag cao kéo dài và RAM backend tăng mãi: `restart_container` -> `ecommerce-backend`.
-- Hữu ích: `logs_tail` của backend.
+## Hướng xử lý (người vận hành làm tay)
+- Nêu trang chậm nhất và bằng chứng để người vận hành sửa truy vấn hoặc nâng cấu hình.

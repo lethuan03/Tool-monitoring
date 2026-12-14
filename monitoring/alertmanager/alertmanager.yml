@@ -38,6 +38,8 @@ route:
   group_interval: 1m
   # Sự cố vẫn chưa hết -> nhắc lại mỗi 1 tiếng (không spam mỗi phút)
   repeat_interval: 1h
+  # Chia chủ đề Telegram theo label "nhom": entrypoint.sh chèn các nhánh route ngay dưới dòng này
+  # __ROUTES__
 
 receivers:
   - name: canh-bao
@@ -71,11 +73,13 @@ receivers:
             credentials_file: /tmp/ai_webhook_token
         # <<< ai-token
     # <<< ai
+# entrypoint.sh chép receiver ở trên thành canh-bao-<nhóm> (thêm message_thread_id), đặt dưới dòng này
+# __HET_RECEIVER__
 
 # --- Chặn mail trùng lặp ---
 # Khi lỗi nặng đang bật thì không gửi thêm lỗi nhẹ cùng loại (đỡ 2 mail cho 1 sự cố)
 inhibit_rules:
   - source_matchers: ['alertname = HostDiskFull']
     target_matchers: ['alertname = HostDiskAlmostFull']
-  - source_matchers: ['alertname = MySQLDown']
-    target_matchers: ['alertname = MySQLTooManyConnections']
+  - source_matchers: ['alertname = PostgresDown']
+    target_matchers: ['alertname = PostgresTooManyConnections']

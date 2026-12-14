@@ -1,0 +1,43 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DocPipeline",
+      "Effect": "Allow",
+      "Action": [
+        "codepipeline:ListPipelineExecutions",
+        "codepipeline:ListActionExecutions"
+      ],
+      "Resource": "arn:aws:codepipeline:ap-southeast-1:*:freshmart-pipeline"
+    },
+    {
+      "Sid": "DocLogBuild",
+      "Effect": "Allow",
+      "Action": [
+        "codebuild:BatchGetBuilds"
+      ],
+      "Resource": "arn:aws:codebuild:ap-southeast-1:*:project/freshmart-build"
+    },
+    {
+      "Sid": "DocCloudWatch",
+      "Effect": "Allow",
+      "Action": [
+        "logs:GetLogEvents"
+      ],
+      "Resource": "arn:aws:logs:ap-southeast-1:*:log-group:/aws/codebuild/freshmart-build:*"
+    },
+    {
+      "Sid": "DocLyDoDeploy",
+      "Effect": "Allow",
+      "Action": [
+        "codedeploy:GetDeployment",
+        "codedeploy:ListDeploymentTargets",
+        "codedeploy:GetDeploymentTarget",
+        "ecs:DescribeServices",
+        "ecs:ListTasks",
+        "ecs:DescribeTasks"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

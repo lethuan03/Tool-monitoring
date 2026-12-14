@@ -1,5 +1,5 @@
 ﻿# Build + đẩy toàn bộ image lên Docker Hub (thuanperry/ecommerce-*), dùng bởi
-# docker-compose.app.yml + docker-compose.monitoring.yml trên EC2 (README mục 12).
+# docker-compose.monitoring.yml (monitoring/README-FRESHMART.md).
 #
 # Chạy từ PowerShell, tại thư mục gốc repo (hoặc truyền -RepoRoot):
 #   .\scripts\push-images.ps1
@@ -22,15 +22,11 @@ $ErrorActionPreference = "Continue"
 
 # (name trong Docker Hub, build context)
 $images = @(
-    @{ Name = "ecommerce-backend";      Context = "webapp/backend" },
-    @{ Name = "ecommerce-frontend";     Context = "webapp/frontend" },
-    @{ Name = "ecommerce-nginx";        Context = "webapp/nginx" },
-    @{ Name = "ecommerce-db";           Context = "webapp/mysql" },
-    @{ Name = "ecommerce-alloy";        Context = "monitoring/alloy" },
     @{ Name = "ecommerce-prometheus";   Context = "monitoring/prometheus" },
     @{ Name = "ecommerce-grafana";      Context = "monitoring/grafana" },
     @{ Name = "ecommerce-loki";         Context = "monitoring/loki" },
     @{ Name = "ecommerce-alertmanager"; Context = "monitoring/alertmanager" },
+    @{ Name = "ecommerce-telegram-topics"; Context = "monitoring/telegram-topics" },
     @{ Name = "ecommerce-holmes";       Context = "monitoring/holmes" },
     # Phải đứng SAU ecommerce-holmes: Dockerfile của bridge dựng trên image đó
     @{ Name = "ecommerce-holmes-bridge"; Context = "ai-remediation/holmes-bridge" },

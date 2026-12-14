@@ -75,6 +75,26 @@ else
   echo "AI phân tích: tắt (không có AI_WEBHOOK_URL)"
 fi
 
+# ---- Chia chủ đề Telegram ----
+# Mã chủ đề do service telegram-topics ghi sẵn. Nhóm nào không có mã thì cảnh báo vào General.
+: > /tmp/routes
+: > /tmp/receivers
+topics=""
+if [ -n "$TELEGRAM_BOT_TOKEN" ]; then
+  for nhom in web database maychu giamsat; do
+    id=$(cat "${TELEGRAM_TOPIC_DIR:-/topics}/${TELEGRAM_CHAT_ID}/${nhom}" 2>/dev/null | tr -cd '0-9')
+    [ -n "$id" ] || continue
+    [ -n "$topics" ] || echo "  routes:" >> /tmp/routes
+    printf "    - matchers: ['nhom = %s']\n      receiver: canh-bao-%s\n" "$nhom" "$nhom" >> /tmp/routes
+    sed -n '/^  - name: canh-bao$/,/^# __HET_RECEIVER__$/p' /tmp/alertmanager.yml \
+      | sed -e '/^#/d' -e "s/^  - name: canh-bao\$/  - name: canh-bao-${nhom}/" \
+            -e "s/^\( *\)chat_id: .*/&\n\1message_thread_id: ${id}/" >> /tmp/receivers
+    topics="${topics} ${nhom}"
+  done
+fi
+sed -i -e '/# __ROUTES__$/r /tmp/routes' -e '/^# __HET_RECEIVER__$/r /tmp/receivers' /tmp/alertmanager.yml
+echo "Chủ đề Telegram:${topics:- không chia (mọi cảnh báo vào General)}"
+
 # --cluster.listen-address= (để trống): chỉ chạy 1 bản, tắt chế độ cụm nhiều máy
 exec /bin/alertmanager \
   --config.file=/tmp/alertmanager.yml \

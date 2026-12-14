@@ -18,8 +18,15 @@ Mở PR vào main là bot tự xin phép kiểm. Push thôi thì bot không làm
 /test &lt;nhánh&gt; [yêu cầu thêm] — xin phép kiểm một nhánh
 /merge &lt;nhánh&gt; — xin gộp vào main (chưa đạt thì đề nghị kiểm trước)
 /saved — kịch bản đã lưu
-/ai — mở phiên chat với AI (mỗi tin gọi AI, tính phí) · /end — đóng phiên
+/ai (hoặc /ai start) — mở phiên chat với AI (mỗi tin gọi AI, tính phí)
+/ai &lt;câu hỏi&gt; — hỏi luôn
+/ai off (hoặc /end) — đóng phiên
+/help — xem lệnh
 Mọi việc chạy thật đều cần bấm nút."""
+
+# Lệnh /ai dùng chung với bot giám sát (holmes-bridge/ondemand.py): sửa một bên thì sửa cả bên kia
+AI_OPEN_WORDS = ("start", "on", "bat", "bật")
+AI_CLOSE_WORDS = ("off", "stop", "exit", "end", "dừng", "dung", "đóng", "dong", "thoát", "thoat")
 
 
 class ChatMixin:
@@ -29,6 +36,10 @@ class ChatMixin:
         chat_id = (msg.get("chat") or {}).get("id")
         user = (msg.get("from") or {}).get("id")
         text = (msg.get("text") or "").strip()
+        if text.split("@")[0].lower() == "/id" and chat_id is not None:  # để lấy GATE_CI_CHAT_ID: ai nhắn cũng được, chỉ trả mã chat
+            return self.tg.send(f"ID của chat này: <code>{chat_id}</code>", chat=chat_id)
+        if self.cfg["ci_chat"] and str(chat_id) == self.cfg["ci_chat"]:  # nhóm báo lỗi CI: hỏi đáp AI theo chủ đề
+            return self.ci_talk(msg, chat_id, user, text)
         if not text or not self.is_authorized(chat_id, user):
             return
         if not text.startswith("/"):
@@ -44,9 +55,9 @@ class ChatMixin:
         elif command == "/saved":
             self.cmd_saved()
         elif command == "/ai":
-            self.open_session()
+            self.cmd_ai(text.split(maxsplit=1)[1] if len(parts) > 1 else "")
         elif command == "/end":
-            self.end_session("Đã đóng phiên chat.")
+            self.cmd_end()
         elif command in ("/test", "/merge"):
             if not arg:
                 self.tg.send(f"Thiếu tên nhánh, ví dụ: {command} feature/abc")
@@ -76,6 +87,9 @@ class ChatMixin:
         chats = len([t for t in self.state["chat_calls"] if now - t < 86400])
         lines.append(f"AI trong 24 giờ: {used}/{self.cfg['max_reviews']} lần kiểm, {chats}/{self.cfg['max_chats']} tin chat. "
                      f"Đang chờ bạn bấm: {len(self.state['pending'])}")
+        session = self.live_session()
+        lines.append(f"Phiên chat: đang mở, tự đóng sau {self.minutes_left(session)} phút im lặng. /ai off để đóng."
+                     if session else "Phiên chat: không có.")
         return views.fit(lines)
 
     def cmd_status(self):
@@ -127,12 +141,40 @@ class ChatMixin:
         self.cmd_test(name)
 
     # ------------------------------------------------ phiên chat
+    def live_session(self):
+        """Phiên còn hiệu lực (chỉ có tối đa 1). Quá hạn im lặng coi như đã đóng."""
+        session = self.state.get("session")
+        return session if session and self.clock() - session["last"] <= SESSION_IDLE else None
+
+    def minutes_left(self, session):
+        return max(1, int((SESSION_IDLE - (self.clock() - session["last"]) + 59) // 60))
+
+    def cmd_ai(self, arg):
+        word = arg.lower()
+        if word in AI_CLOSE_WORDS:
+            return self.cmd_end()
+        if not word or word in AI_OPEN_WORDS or self.cfg["ai"] == "off":
+            return self.open_session()
+        if not self.live_session():
+            self.state["session"] = {"last": self.clock(), "history": [], "turns": 0}
+        self.chat_turn(arg)
+
     def open_session(self):
         if self.cfg["ai"] == "off":
             return self.tg.send("AI đang tắt (GATE_AI=off). Dùng được các lệnh: /help")
-        self.state["session"] = {"last": self.clock(), "history": []}
+        session = self.live_session()
+        if session:  # không tạo đè: giữ trí nhớ của phiên đang mở
+            session["last"] = self.clock()
+            return self.tg.send("💬 Phiên chat đang mở, cứ nhắn tiếp. /ai off để đóng.")
+        self.state["session"] = {"last": self.clock(), "history": [], "turns": 0}
         self.tg.send(f"💬 Đã mở phiên chat. Mỗi tin gọi AI (tính phí, tối đa {self.cfg['max_chats']} tin/24 giờ). "
-                     "AI chỉ đề xuất, chạy gì cũng cần bạn bấm nút. /end để đóng.\n\n" + self.status_text())
+                     "AI chỉ đề xuất, chạy gì cũng cần bạn bấm nút. /ai off để đóng.\n\n" + self.status_text())
+
+    def cmd_end(self):
+        session = self.live_session()
+        if session:
+            return self.end_session(f"Đã đóng phiên chat ({session.get('turns', 0)} lượt).")
+        self.end_session("Không có phiên chat nào đang mở.")
 
     def end_session(self, message):
         self.state["session"] = None
@@ -177,6 +219,7 @@ class ChatMixin:
         context = self.chat_context(text, session["history"])
         self.state["chat_calls"].append(now)  # tính lượt trước khi gọi
         session["last"] = now
+        session["turns"] = session.get("turns", 0) + 1
         self.save()
         try:
             answer = ai.chat(self.model, session["history"], context, text)

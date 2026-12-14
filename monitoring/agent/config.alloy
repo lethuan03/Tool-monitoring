@@ -1,0 +1,133 @@
+// ============================================================================
+// Agent giám sát Fresh Mart: chạy trên MÁY ECS (EC2), ĐẨY log + số liệu về máy
+// monitoring. Đẩy thay vì kéo vì cổng và tên container ECS đổi sau mỗi lần deploy.
+// Biến môi trường (run-agent.sh đặt): LOKI_PUSH_URL, PROMETHEUS_PUSH_URL, DOCKER_PROXY_URL.
+// ============================================================================
+
+logging {
+  level  = "warn"
+  format = "logfmt"
+}
+
+discovery.docker "ecs" {
+  // Qua proxy CHỈ ĐỌC, không đưa docker.sock cho Alloy
+  host             = sys.env("DOCKER_PROXY_URL")
+  refresh_interval = "5s"
+}
+
+// Chỉ container web của Fresh Mart (ECS tự gắn các nhãn com.amazonaws.ecs.*)
+discovery.relabel "freshmart" {
+  targets = discovery.docker.ecs.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_amazonaws_ecs_task_definition_family", "__meta_docker_container_label_com_amazonaws_ecs_container_name"]
+    separator     = "/"
+    regex         = "freshmart-bg/app"
+    action        = "keep"
+  }
+  rule {
+    target_label = "service"
+    replacement  = "app"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/?(.*)"
+    target_label  = "container"
+  }
+  // Số phiên bản task definition = "bản deploy nào": so được lỗi trước và sau khi deploy
+  rule {
+    source_labels = ["__meta_docker_container_label_com_amazonaws_ecs_task_definition_version"]
+    target_label  = "revision"
+  }
+}
+
+// ---------------------------------------------------------------- Log
+loki.source.docker "freshmart" {
+  host             = sys.env("DOCKER_PROXY_URL")
+  targets          = discovery.relabel.freshmart.output
+  forward_to       = [loki.process.freshmart.receiver]
+  refresh_interval = "5s"
+}
+
+loki.process "freshmart" {
+  // Dòng JSON do src/observability.js của Fresh Mart ghi
+  stage.json {
+    expressions = { level = "level", status = "status", route = "route", duration_ms = "duration_ms" }
+  }
+  // Dòng không phải JSON (seed.js, Node sập trước khi nạp app): đoán mức theo nội dung
+  stage.match {
+    selector = "{service=\"app\"} !~ \"^\\\\{\" |~ \"(?i)error|exception|ECONN|ENOTFOUND\""
+    stage.template {
+      source   = "level"
+      template = "error"
+    }
+  }
+  stage.template {
+    source   = "level"
+    template = "{{ if .Value }}{{ .Value }}{{ else }}info{{ end }}"
+  }
+  stage.labels {
+    values = { level = "level", status = "status" }
+  }
+  stage.structured_metadata {
+    values = { route = "route", duration_ms = "duration_ms" }
+  }
+  forward_to = [loki.write.monitoring.receiver]
+}
+
+loki.write "monitoring" {
+  endpoint {
+    url = sys.env("LOKI_PUSH_URL")
+  }
+}
+
+// ---------------------------------------------------------------- Số liệu app (cổng 9464, chỉ trong máy)
+discovery.relabel "metrics" {
+  targets = discovery.relabel.freshmart.output
+
+  rule {
+    source_labels = ["__meta_docker_network_ip"]
+    regex         = "(.+)"
+    target_label  = "__address__"
+    replacement   = "${1}:9464"
+  }
+  rule {
+    source_labels = ["container"]
+    target_label  = "instance"
+  }
+}
+
+prometheus.scrape "freshmart" {
+  targets         = discovery.relabel.metrics.output
+  job_name        = "freshmart"
+  scrape_interval = "15s"
+  forward_to      = [prometheus.remote_write.monitoring.receiver]
+}
+
+// ---------------------------------------------------------------- CPU / RAM / ổ đĩa máy ECS
+prometheus.exporter.unix "host" {
+  rootfs_path = "/host/root"
+  procfs_path = "/host/root/proc"
+  sysfs_path  = "/host/root/sys"
+}
+
+discovery.relabel "host" {
+  targets = prometheus.exporter.unix.host.targets
+
+  rule {
+    target_label = "job"
+    replacement  = "node"
+  }
+}
+
+prometheus.scrape "host" {
+  targets         = discovery.relabel.host.output
+  scrape_interval = "15s"
+  forward_to      = [prometheus.remote_write.monitoring.receiver]
+}
+
+prometheus.remote_write "monitoring" {
+  endpoint {
+    url = sys.env("PROMETHEUS_PUSH_URL")
+  }
+}

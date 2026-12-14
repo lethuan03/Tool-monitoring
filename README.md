@@ -1,5 +1,7 @@
 # Shop Demo — Web thương mại điện tử + Monitoring
 
+> **App demo đã gỡ, hệ thống giờ giám sát Fresh Mart:** xem **[monitoring/README-FRESHMART.md](monitoring/README-FRESHMART.md)**. Nội dung bên dưới là tài liệu cũ.
+
 Web bán hàng demo, tách **3 tầng**: Frontend (tĩnh) · Backend (REST API) · Database (MySQL), đứng sau **Nginx**.
 Đã gắn đủ các bước trong slide "Tool Monitor": **số liệu** (Exporter + Prometheus), **log** (Alloy + Loki), **dashboard** (Grafana), **cảnh báo** (Alertmanager → Telegram / mail) và **AI điều tra sự cố** (HolmesGPT + AWS Bedrock).
 

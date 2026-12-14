@@ -1,0 +1,24 @@
+// Số liệu RDS PostgreSQL. run-agent.sh chỉ nạp file này khi có POSTGRES_DSN.
+prometheus.exporter.postgres "rds" {
+  data_source_names = [sys.env("POSTGRES_DSN")]
+}
+
+discovery.relabel "postgres" {
+  targets = prometheus.exporter.postgres.rds.targets
+
+  rule {
+    target_label = "job"
+    replacement  = "postgres"
+  }
+  // instance mặc định chứa địa chỉ DB: thay bằng tên cố định
+  rule {
+    target_label = "instance"
+    replacement  = "freshmart-db"
+  }
+}
+
+prometheus.scrape "postgres" {
+  targets         = discovery.relabel.postgres.output
+  scrape_interval = "30s"
+  forward_to      = [prometheus.remote_write.monitoring.receiver]
+}

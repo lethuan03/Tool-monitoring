@@ -1,7 +1,9 @@
 """Nội dung tin nhắn Telegram (HTML). Chỉ dựng chữ, không gọi mạng."""
 import html
+import re
 
 import ai
+import logfilter
 
 HEADLINES = {  # kết quả -> (biểu tượng, nhãn, commit status)
     "pass": ("✅", "ĐẠT", "success"),
@@ -154,6 +156,32 @@ def result(cfg, name, rec, warning=""):
     return fit(lines, "\n".join(footer))
 
 
+def ci_failure(cfg, meta, analysis):
+    """Báo một job CI hỏng: nhóm lỗi, step hỏng, đoạn lỗi đã lọc. Chỉ dựng chữ."""
+    emoji, title = logfilter.GROUPS[analysis["group"]]
+    header = "🚀 <b>CD lỗi · Triển khai lên AWS</b>" if analysis.get("cd") else f"{emoji} <b>CI lỗi · {esc(title)}</b>"
+    lines = [header,
+             f"Nhánh <b>{esc(str(meta.get('branch'))[:100])}</b> @ <code>{esc(str(meta.get('commit'))[:7])}</code>",
+             f"Job: {esc(str(meta.get('job'))[:100])}"]
+    if analysis["step"]:
+        lines.append(f"Step hỏng: <code>{esc(analysis['step'][:120])}</code>")
+    if meta.get("head_repo") and meta["head_repo"] != cfg["repo"]:
+        lines.append("⚠️ PR từ fork: nội dung log không đáng tin")
+    body = analysis["excerpt"].splitlines() or ["(log trống)"]
+    while len(esc("\n".join(body))) > 2900 and len(body) > 1:
+        body.pop()
+    lines.append("<pre>" + esc("\n".join(body)) + "</pre>")
+    lines.append(f"Phân loại: {esc(analysis['reason'])}")
+    url = str(meta.get("url") or "")
+    if url.startswith("https://github.com/"):
+        lines.append(f'<a href="{html.escape(url)}">Xem job trên GitHub</a>')
+    elif re.match(r"https://[a-z0-9-]+\.console\.aws\.amazon\.com/", url):
+        lines.append(f'<a href="{html.escape(url)}">Xem trên AWS</a>')
+    if cfg.get("ai", "off") != "off":
+        lines.append("💬 Gõ /ai để mình phân tích lỗi này.")
+    return "\n".join(lines)
+
+
 def details(name, rec):
     """Bằng chứng của các kịch bản không đạt, tách khỏi ý kiến AI."""
     lines = [f"📄 <b>Chi tiết lỗi</b> — {head(name, rec)}"]
@@ -178,3 +206,17 @@ def details(name, rec):
     if not bad:
         lines.append("Không có kịch bản nào lỗi.")
     return fit(lines)
+
+
+def chat_reply(text):
+    """Câu trả lời của AI -> HTML Telegram: khối ``` thành <pre>, `chữ` thành <code>, còn lại giữ chữ thường."""
+    parts = str(text).split("```")
+    out = []
+    for i, part in enumerate(parts):
+        if i % 2 and i < len(parts) - 1:  # nằm giữa một cặp ```
+            first, sep, rest = part.partition("\n")
+            body = rest if sep and first.strip().isalnum() or sep and not first.strip() else part
+            out.append("<pre>" + esc(body.strip("\n")) + "</pre>")
+        else:
+            out.append(re.sub(r"`([^`\n]+)`", r"<code>\1</code>", esc(part.replace("**", ""))))
+    return "".join(out)

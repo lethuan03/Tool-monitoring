@@ -39,6 +39,7 @@ import queue
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -70,6 +71,7 @@ PORT = _int("BRIDGE_PORT", 8080)
 TG_TOKEN = _secret("TELEGRAM_BOT_TOKEN")
 TG_CHAT = _secret("TELEGRAM_CHAT_ID")
 TG_API = (os.environ.get("TELEGRAM_API_URL") or "https://api.telegram.org").rstrip("/")
+TOPIC_DIR = os.environ.get("TELEGRAM_TOPIC_DIR") or "/topics"   # do service telegram-topics ghi
 PROM_URL = (os.environ.get("PROMETHEUS_URL") or "http://prometheus:9090").rstrip("/")
 SEVERITIES = {s.strip() for s in os.environ.get("AI_SEVERITIES", "critical,warning").split(",") if s.strip()}
 MAX_PER_HOUR = _int("AI_MAX_PER_HOUR", 6)
@@ -105,6 +107,9 @@ CHAT_DIRECT_MAX_TOKENS = _int("AI_CHAT_DIRECT_MAX_TOKENS", 700)
 CHAT_STREAM_EDIT_INTERVAL = float(os.environ.get("AI_CHAT_STREAM_EDIT_SECONDS", "1.0") or 1.0)   # Telegram giới hạn ~1 lần sửa tin/giây
 CHAT_LLM_MODULE = os.environ.get("AI_CHAT_LLM_MODULE", "")      # chỉ để thử/sandbox: module có hàm complete(messages) -> các đoạn chữ
 OPS_MARKER = "[[OPS]]"
+# true = chỉ gọi AI khi người trực gõ /ai trong nhóm (ondemand.py); cảnh báo không tự kích hoạt AI
+ON_DEMAND = os.environ.get("AI_ON_DEMAND", "false").strip().lower() in ("true", "1", "yes", "on") and not REMEDIATOR_URL
+on_demand = None
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("holmes-bridge")
@@ -163,7 +168,19 @@ def has_bedrock_creds():
 
 
 # ---------------------------------------------------------------- Telegram
-def tg_send(text, reply_to=None):
+def topic_of(alert):
+    """Mã chủ đề Telegram của cảnh báo (theo label "nhom"), None = gửi vào General."""
+    group = str((alert or {}).get("labels", {}).get("nhom", ""))
+    if not (group.isalnum() and TG_CHAT):
+        return None
+    try:
+        with open(os.path.join(TOPIC_DIR, TG_CHAT, group), encoding="utf-8") as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def tg_send(text, reply_to=None, thread=None):
     if not (TG_TOKEN and TG_CHAT):
         log.warning("Chưa có TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID, không gửi được tin")
         return None
@@ -172,6 +189,8 @@ def tg_send(text, reply_to=None):
     if reply_to:
         body["reply_to_message_id"] = reply_to
         body["allow_sending_without_reply"] = True
+    if thread:
+        body["message_thread_id"] = thread
     url = f"{TG_API}/bot{TG_TOKEN}/sendMessage"
     for attempt in range(2):
         req = urllib.request.Request(url, data=json.dumps(body).encode(),
@@ -186,6 +205,9 @@ def tg_send(text, reply_to=None):
                 body.pop("parse_mode")
                 body["text"] = re.sub(r"</?(b|i|code)>", "", body["text"])
                 body["text"] = html.unescape(body["text"])
+                continue
+            if attempt == 0 and "thread not found" in detail:   # chủ đề bị xoá: gửi vào General
+                body.pop("message_thread_id", None)
                 continue
             log.error("Telegram từ chối tin (HTTP %s): %s", e.code, detail)
             return None
@@ -248,7 +270,7 @@ def knowledge_text():
     return (f"\nBản đồ hệ thống (đáng tin; dùng để biết nhìn đâu, vẫn phải dựa vào dữ liệu thật để kết luận):\n{k}\n") if k else ""
 
 
-ACTION_HINT = ("\nHÀNH ĐỘNG ĐỀ XUẤT: <đúng 1 dòng dạng `action_id container`, ví dụ `restart_container ecommerce-backend`; "
+ACTION_HINT = ("\nHÀNH ĐỘNG ĐỀ XUẤT: <đúng 1 dòng dạng `action_id container`, ví dụ `restart_container ecommerce-grafana` (chỉ container monitoring); "
                "action_id chỉ được là restart_container, start_container hoặc logs_tail; "
                "chỉ đề xuất khi runbook cho phép và bằng chứng rõ ràng, nếu không thì ghi `không có`. "
                "Đây chỉ là đề xuất, con người sẽ duyệt>")
@@ -292,7 +314,7 @@ def build_followup_prompt(a, payload, rnd, prev_analysis=""):
     prev_text = (f"\nPhân tích của chính bạn ở vòng trước (bạn không nhớ phiên cũ; đây là bản tóm tắt đã lưu, "
                  f"chỉ kiểm tra lại phần cần thiết thay vì điều tra lại từ đầu):\n{prev_analysis}\n") if prev_analysis else ""
     return f"""Đây là VÒNG {rnd}/{MAX_ROUNDS} xử lý cảnh báo "{labels.get('alertname', '?')}" (mức {labels.get('severity', '?')}) \
-của hệ thống web "Nova Store" (Docker Compose; nginx -> backend Node.js -> MySQL). Cảnh báo VẪN chưa kết thúc.
+của hệ thống web "Fresh Mart" (web Node.js/Express trên AWS ECS, database RDS PostgreSQL, deploy blue/green). Cảnh báo VẪN chưa kết thúc.
 
 Nhãn cảnh báo: {label_text}
 
@@ -323,7 +345,7 @@ def build_prompt(a):
     runbook_text = (f"\nRunbook của cảnh báo này (kinh nghiệm của đội vận hành; làm theo thứ tự điều tra, "
                     f"vẫn phải dựa vào dữ liệu thật để kết luận, không chép nguyên văn):\n{runbook}\n") if runbook else ""
     action_text = action_hint()
-    return f"""Alertmanager vừa báo một cảnh báo chuyển sang FIRING trong hệ thống web bán hàng "Nova Store" chạy bằng Docker Compose.
+    return f"""Alertmanager vừa báo một cảnh báo chuyển sang FIRING trong hệ thống web bán hàng "Fresh Mart".
 
 Cảnh báo:
 - Tên: {labels.get('alertname', '?')}
@@ -333,7 +355,7 @@ Cảnh báo:
 - Mô tả: {ann.get('description', '')}
 - Nhãn: {label_text}
 
-Bối cảnh: người dùng -> nginx -> backend Node.js -> MySQL (service "db"). Số liệu nằm ở Prometheus (job: backend, nginx, mysql, node, prometheus, alertmanager). Log nằm ở Loki với nhãn service (backend, nginx, db, ...), level (error/warn/info) và container.
+Bối cảnh: khách -> ALB -> web Fresh Mart (ECS) -> RDS PostgreSQL. Số liệu nằm ở Prometheus (job: freshmart, node, postgres, prometheus, alertmanager). Log web nằm ở Loki với nhãn service="app", level (error/warn/info), status, revision.
 {knowledge_text()}
 {runbook_text}
 Hãy điều tra bằng Prometheus và Loki để tìm nguyên nhân gốc. Chỉ đọc dữ liệu, không thay đổi hệ thống.
@@ -344,7 +366,7 @@ NGUYÊN NHÂN: <1-3 câu: nguyên nhân gốc; nếu chưa chắc chắn thì gh
 BẰNG CHỨNG:
 - <số liệu hoặc dòng log cụ thể đã tìm được, tối đa 3 ý>
 HƯỚNG XỬ LÝ:
-1. <bước cụ thể, ưu tiên lệnh docker compose, tối đa 4 bước>{action_text}"""
+1. <bước cụ thể, nói rõ làm ở đâu: AWS, GitHub hay máy monitoring; tối đa 4 bước>{action_text}"""
 
 
 def build_chat_prompt(text, history=None, context=""):
@@ -356,11 +378,11 @@ def build_chat_prompt(text, history=None, context=""):
     hist_text = ("\nHội thoại gần đây trong phiên này (bạn không nhớ gì ngoài những dòng này; dùng để hiểu \"cái đó\", \"làm lại\", \"ok\"):\n"
                  + "\n".join(hist_lines) + "\n") if hist_lines else ""
     ctx_text = f"\nTình trạng hiện tại:\n{context}\n" if context else ""
-    return f"""Người vận hành hệ thống web "Nova Store" (Docker Compose; nginx -> backend Node.js -> MySQL "db") vừa nhắn trên Telegram:
+    return f"""Người vận hành hệ thống web "Fresh Mart" (web Node.js/Express trên AWS ECS, database RDS PostgreSQL, deploy blue/green) vừa nhắn trên Telegram:
 «{text[:500]}»
 {hist_text}{ctx_text}{knowledge_text()}
 Hãy hiểu ý và làm bằng công cụ:
-- Muốn chạy/bật/khởi động lại một container -> gọi `propose_fix` (KHÔNG chạy ngay: người vận hành sẽ bấm Duyệt trên Telegram). Chọn action_id và tên container đầy đủ đúng ý họ ("container của backend" = ecommerce-backend). Muốn "chạy" mà chưa rõ container đang dừng hay đang chạy: đọc `read_status` (inspect_container) trước: đang dừng -> `start_container`, đang chạy -> `restart_container`. Nếu thật sự mơ hồ thì hỏi lại ngắn gọn, đừng đoán.
+- Muốn chạy/bật/khởi động lại một container -> gọi `propose_fix` (KHÔNG chạy ngay: người vận hành sẽ bấm Duyệt trên Telegram). Chọn action_id và tên container đầy đủ đúng ý họ ("container grafana" = ecommerce-grafana; web Fresh Mart chạy trên ECS, không khởi động lại được từ đây). Muốn "chạy" mà chưa rõ container đang dừng hay đang chạy: đọc `read_status` (inspect_container) trước: đang dừng -> `start_container`, đang chạy -> `restart_container`. Nếu thật sự mơ hồ thì hỏi lại ngắn gọn, đừng đoán.
 - Muốn xem trạng thái/log/CPU-RAM -> dùng `read_status` hoặc `system_overview`, rồi tóm tắt kết quả.
 - Là câu hỏi (vì sao chậm, có lỗi không...) -> điều tra bằng Prometheus, Loki và công cụ chỉ đọc rồi trả lời.
 - Người vận hành nói "ok", "làm đi", "duyệt đi" về một đề xuất đang chờ -> bạn KHÔNG duyệt thay được: nhắc họ bấm nút ✅ trên tin đề xuất.
@@ -407,7 +429,9 @@ def run_holmes(a, prompt=None, fp="", rnd=1, max_steps=None):
                AI_INCIDENT_ALERT=str(a.get("labels", {}).get("alertname", "?"))[:80])
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "result.json")
-        cmd = shlex.split(HOLMES_CMD) + ["ask", prompt or build_prompt(a), "--no-interactive", "--no-echo",
+        # --refresh-toolsets: Holmes 0.45 lưu cache trạng thái "enabled" rồi ở lần sau bỏ qua bước nạp công cụ,
+        # khiến toolset Prometheus/Loki rỗng và AI không đọc được gì
+        cmd = shlex.split(HOLMES_CMD) + ["ask", prompt or build_prompt(a), "--no-interactive", "--no-echo", "--refresh-toolsets",
                "--max-steps", str(max_steps or MAX_STEPS), "--bash-always-deny", "--json-output-file", out]
         try:
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT, env=env)
@@ -705,7 +729,7 @@ CHAT_CAPABILITIES = (
     "4) Khi Prometheus báo cảnh báo mức critical/warning, AI tự phân tích và có thể đề xuất lệnh sửa lỗi.")
 
 CHAT_SYSTEM = (
-    'Bạn là trợ lý vận hành của hệ thống web "Nova Store" (Docker Compose; nginx -> backend Node.js -> MySQL), đang trò chuyện với người vận hành '
+    'Bạn là trợ lý vận hành của hệ thống web "Fresh Mart" (web Node.js/Express trên AWS ECS, database RDS PostgreSQL, deploy blue/green), đang trò chuyện với người vận hành '
     "trên Telegram. Trả lời bằng tiếng Việt, ngắn gọn (tối đa 600 ký tự), thân thiện, không tiêu đề markdown.\n"
     "QUY TẮC BẮT BUỘC:\n"
     "- Bạn KHÔNG có số liệu trực tiếp của hệ thống lúc này và KHÔNG chạy được lệnh nào. Nếu câu hỏi cần trạng thái/log/số liệu THẬT, cần điều tra "
@@ -719,8 +743,8 @@ CHAT_SYSTEM = (
 # "giải thích prometheus" là kiến thức chung (chat nhanh); chỉ coi là hỏi về hệ thống khi đi kèm từ chỉ trạng thái/hành động.
 OPS_STRONG_RE = re.compile(
     r"(ecommerce-[a-z0-9-]+|\b(back ?end|front ?end|db|alertmanager|node ?exporter|nginx ?exporter|mysqld? ?exporter)\b|"
-    r"mysqldown|targetdown|nginxdown|high5xxrate|highlatencyp95|hosthigh|hostdisk|mysqltoomany)")
-OPS_WEAK_RE = re.compile(r"\b(nginx|prometheus|loki|grafana|alloy|mysql|database)\b")
+    r"mysqldown|targetdown|nginxdown|agentdown|freshmartdown|postgresdown|postgrestoomany|fresh ?mart|high5xxrate|highlatencyp95|hosthigh|hostdisk|mysqltoomany)")
+OPS_WEAK_RE = re.compile(r"\b(nginx|prometheus|loki|grafana|alloy|mysql|database|postgres|postgresql|rds|ecs)\b")
 OPS_CUE_RE = re.compile(r"(\bsao\b|the nao|\broi\b|\bloi\b|\bcham\b|\btreo\b|\bchet\b|\bdown\b|\bdang\b|khoi dong|restart|\bbat\b|chay lai|\blog\b|trang thai|co on|on khong|van de)")
 FOLLOWUP_RE = re.compile(r"^(ok|oke|okay|duoc|lam di|lam luon|duyet|dong y|dung roi|vay|the con|con .*(sao|the nao)|cai do|xong chua|roi sao|lam lai|thu lai|tiep)\b")
 OPS_STATE_RE = re.compile(
@@ -910,7 +934,7 @@ def worker():
                     log.info("%s đã hết trước khi kịp phân tích, bỏ qua bước AI", name)
                     continue
                 if not has_bedrock_creds():
-                    st["msg_id"] = tg_send(format_failure(a, "chưa cấu hình Bedrock (BEDROCK_REGION + AWS_BEARER_TOKEN_BEDROCK)"))
+                    st["msg_id"] = tg_send(format_failure(a, "chưa cấu hình Bedrock (BEDROCK_REGION + AWS_BEARER_TOKEN_BEDROCK)"), thread=topic_of(a))
                     continue
                 t0 = time.time()
                 result, err = run_holmes(a, fp=fp, rnd=1)
@@ -919,12 +943,12 @@ def worker():
                     log.info("Phân tích xong %s trong %.0fs (%s)", name, secs, "công cụ" if USE_TOOLS else "dòng chữ")
                     result, proposal = extract_action(result)
                     st["analysis"] = summarize_analysis(result)
-                    st["msg_id"] = tg_send(format_analysis(a, result, secs))
+                    st["msg_id"] = tg_send(format_analysis(a, result, secs), thread=topic_of(a))
                     if proposal and not USE_TOOLS:   # cách 2: đề xuất đã đi thẳng qua công cụ trong phiên AI
                         send_proposal(a, proposal, result)
                 else:
                     log.error("Phân tích %s thất bại: %s", name, err)
-                    st["msg_id"] = tg_send(format_failure(a, err))
+                    st["msg_id"] = tg_send(format_failure(a, err), thread=topic_of(a))
             elif kind == "followup":
                 st["pending_followup"] = False
                 rnd = int(a.get("round", 1)) + 1
@@ -934,7 +958,7 @@ def worker():
                     log.info("%s đã hết trước khi kịp phân tích vòng %d", name, rnd)
                     continue
                 if not has_bedrock_creds():
-                    tg_send(format_failure(alert, "chưa cấu hình Bedrock"), reply_to=st.get("msg_id"))
+                    tg_send(format_failure(alert, "chưa cấu hình Bedrock"), reply_to=st.get("msg_id"), thread=topic_of(alert))
                     continue
                 t0 = time.time()
                 result, err = run_holmes(alert, build_followup_prompt(alert, a, rnd, st.get("analysis", "")), fp=fp, rnd=rnd)
@@ -944,7 +968,7 @@ def worker():
                     result, proposal = extract_action(result)
                     st["round"] = rnd
                     st["analysis"] = summarize_analysis(result) or st.get("analysis", "")
-                    tg_send(format_analysis(alert, result, secs, title=f"AI TIẾP TỤC (vòng {rnd}/{MAX_ROUNDS})"), reply_to=st.get("msg_id"))
+                    tg_send(format_analysis(alert, result, secs, title=f"AI TIẾP TỤC (vòng {rnd}/{MAX_ROUNDS})"), reply_to=st.get("msg_id"), thread=topic_of(alert))
                     if USE_TOOLS:
                         queued = tool_session_queued(fp, rnd)
                         has_proposal = bool(queued) or queued is None   # không hỏi được thì đừng báo "hết lệnh" nhầm
@@ -954,14 +978,14 @@ def worker():
                             send_proposal(alert, proposal, result, rnd)
                     if not has_proposal:
                         tg_send("🔚 AI không còn lệnh an toàn nào để đề xuất — cần người vận hành xử lý tay. Vòng xử lý tự động kết thúc.",
-                                reply_to=st.get("msg_id"))
+                                reply_to=st.get("msg_id"), thread=topic_of(alert))
                 else:
                     log.error("Phân tích vòng %d của %s thất bại: %s", rnd, name, err)
-                    tg_send(format_failure(alert, err), reply_to=st.get("msg_id"))
+                    tg_send(format_failure(alert, err), reply_to=st.get("msg_id"), thread=topic_of(alert))
             elif kind == "resolved":
                 close_remediator_loop(fp)
                 time.sleep(CONFIRM_DELAY)  # chờ Prometheus cập nhật lượt lấy số mới
-                tg_send(format_resolved(a), reply_to=st.get("msg_id"))
+                tg_send(format_resolved(a), reply_to=st.get("msg_id"), thread=topic_of(a))
                 log.info("Đã gửi xác nhận %s hoạt động lại", name)
         except Exception:
             log.exception("Lỗi khi xử lý %s (%s)", name, kind)
@@ -1004,7 +1028,7 @@ class Handler(BaseHTTPRequestHandler):
                 code, msg = {"/continue": handle_continue, "/chat": handle_chat, "/chat/end": end_chat_session}[self.path](payload)
                 return self._reply(code, msg)
             for a in payload.get("alerts", []):
-                handle_alert(a)
+                on_demand.remember(a) if on_demand else handle_alert(a)
         except ValueError:
             return self._reply(400, "bad json")
         # Trả lời ngay để Alertmanager không chờ; phân tích chạy ở luồng riêng
@@ -1014,7 +1038,22 @@ class Handler(BaseHTTPRequestHandler):
         pass  # không ghi log mỗi request (healthcheck)
 
 
+def disable_remediation_tools(path=os.path.expanduser("~/.holmes/config.yaml")):
+    """Không dùng remediator thì tắt hẳn toolset của nó: để FAILED thì prompt của Holmes bắt AI chép lỗi vào câu trả lời."""
+    mark = "  remediation/tools:"
+    try:
+        with open(path, encoding="utf-8") as f:
+            config = f.read()
+        if mark in config and mark + chr(10) + "    enabled: false" not in config:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(config.replace(mark, mark + chr(10) + "    enabled: false", 1))
+    except OSError:
+        pass
+
+
 def main():
+    if not USE_TOOLS:
+        disable_remediation_tools()
     log.info("holmes-bridge chạy ở :%d · Telegram: %s · Bedrock: %s · mức: %s · tối đa %d lần/giờ · tối đa %d vòng/sự cố · chat trực tiếp: %s · đề xuất lệnh: %s",
              PORT, "BẬT" if TG_TOKEN and TG_CHAT else "TẮT (thiếu token/chat id)",
              "có khoá" if has_bedrock_creds() else "CHƯA CÓ KHOÁ",
@@ -1022,6 +1061,12 @@ def main():
              "CÔNG CỤ (cách 2)" if USE_TOOLS else ("dòng chữ (cách cũ)" if REMEDIATOR_URL else "TẮT"))
     if not TOOL_TOKEN:
         log.warning("CHƯA đặt REMEDIATOR_TOOL_TOKEN: /alert, /continue KHÔNG xác thực (container khác trong mạng gọi được). Nên đặt token.")
+    global on_demand
+    if ON_DEMAND:
+        import ondemand
+        on_demand = ondemand.OnDemand(sys.modules[__name__])
+        on_demand.start()
+        log.info("Chế độ gõ /ai mới phân tích: BẬT (cảnh báo không tự gọi AI)")
     threading.Thread(target=worker, daemon=True).start()
     threading.Thread(target=chat_worker, daemon=True).start()
     if USE_TOOLS and CHAT_DIRECT:

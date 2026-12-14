@@ -1,5 +1,7 @@
 # README2 — AI có runbook + đề xuất lệnh sửa lỗi (người duyệt, có audit)
 
+> **Đã chuyển sang giám sát Fresh Mart** (xem `monitoring/README-FRESHMART.md`): app demo `webapp/` và workflow `ai-test` đã gỡ; bản đồ hệ thống + runbook của AI viết lại cho Fresh Mart. Remediator **chưa** có lệnh cho ECS, merge-gate **chưa** chuyển (còn đọc theo cấu trúc `webapp/`), nên các mục dưới đây về hai phần đó là mô tả cũ.
+
 Phần mở rộng của [README.md](../README.md). README gốc mô tả hệ thống shop + monitoring + AI **chẩn đoán**. File này mô tả phần **thêm vào** để AI phân tích nhanh hơn và có thể **đề xuất lệnh sửa lỗi**, chạy sau khi người duyệt, mọi bước đều có log để kiểm tra lại.
 
 Mục lục: [1. Ý tưởng](#1-ý-tưởng) · [1b. Vòng lặp AI ↔ người duyệt](#1b-vòng-lặp-ai--người-duyệt-chat-qua-telegram) · [1c. Cách 2: AI gọi công cụ](#1c-cách-2-ai-gọi-công-cụ-tool-api) · [2. Đã làm](#2-đã-làm) · [3. File rule](#3-file-rule-remediatorpolicyjson) · [4. Audit log](#4-audit-log) · [5. Bật / tắt](#5-bật--tắt) · [6. Bảo mật](#6-bảo-mật--vì-sao-thiết-kế-thế-này) · [7. Kiểm thử](#7-kiểm-thử) · [8. Sandbox test cục bộ](#8-sandbox-test-cục-bộ) · [9. Chưa làm](#9-chưa-làm--lưu-ý)
@@ -455,12 +457,12 @@ Giới hạn của sandbox: không kiểm tra Telegram/Bedrock thật (**chất 
 
 ## 10. Kéo log CI từ GitHub Actions — `ai-remediation/ci-logs/`
 
-Bước 1 của luồng "AI phân tích lỗi CI". **Mới chỉ tải log**; lớp filter và phần AI phân tích/báo lỗi chưa làm.
+Luồng "AI phân tích lỗi CI". **Đã làm: tải log, lọc, xếp nhóm lỗi, báo Telegram theo chủ đề (mục 10.1), hỏi đáp với AI ngay trong chủ đề (mục 10.2)**.
 
 **Tự động:** khi merge-gate (mục 11) đang chạy, mỗi vòng nó tải log của **job CI hỏng** (mọi nhánh, kể cả chưa mở PR; chỉ workflow `ci.yml`, không lấy `ai-test`) vào `ci-logs/data/`. Không gọi AI, không nhắn Telegram, dùng chung `GATE_GITHUB_TOKEN`. Lần chạy đầu lấy cả log hỏng trong 5 ngày gần đây (`CI_LOG_DAYS`). Bot tắt thì không tải; bật lại sẽ tải bù trong khoảng ngày đó. Phần dưới là cách chạy tay.
 
 ```
-GitHub Actions ──(fetch_logs.py hỏi, chỉ đọc)──> data/<run_id>/<job_id>.log + .json ──> [filter: chưa làm] ──> [AI: chưa làm]
+GitHub Actions ──(fetch_logs.py, chỉ đọc)──> data/<run_id>/<job_id>.log + .json ──> logfilter.py ──> Telegram (chủ đề theo nhóm lỗi) ──> bạn hỏi trong chủ đề ──> Bedrock (chỉ trả lời chữ)
 ```
 
 - `fetch_logs.py` (chỉ thư viện chuẩn Python) lấy các lần chạy đã xong trong `CI_LOG_DAYS` ngày, tải log của job có kết quả thuộc `CI_LOG_CONCLUSIONS` (mặc định `failure`). Job đã có file `.log` thì bỏ qua.
@@ -491,7 +493,53 @@ Test (GitHub giả trên 127.0.0.1): `python -m unittest discover -s ai-remediat
 
 Chạy tay đã thử với GitHub thật. Phần tự kéo trong merge-gate mới có unit test.
 
-**Lưu ý cho bước sau:** log CI là nội dung không đáng tin (người gửi PR có thể in chữ gài lệnh cho AI) và có thể chứa bí mật. Trước khi đưa cho AI phải qua lớp filter (cắt đoạn lỗi, che token/mật khẩu), AI phân tích không được dùng công cụ nào.
+### 10.1. Lọc log và báo theo nhóm lỗi (`merge-gate/logfilter.py`, `cireport.py`)
+
+Mỗi job CI hỏng mới tải về được lọc, xếp nhóm rồi gửi **một tin** vào chủ đề (topic) của nhóm đó. Chỉ dùng luật cố định: **không gọi AI, không tốn phí**, không có nút bấm, không ghi gì lên GitHub.
+
+**Lọc** (log thô 15–20 KB còn khoảng 1 KB):
+1. Chỉ lấy output của **step hỏng**: sau khối `##[group]Run ...` và trước dòng `##[error]` đầu tiên. Checkout, cài Node, dọn dẹp bị bỏ.
+2. Bỏ giờ, mã màu, dòng trống, test đã pass (`ok N -`, `... ok`), khung YAML của TAP (`---`, `duration_ms`).
+3. Còn dài quá (~2.800 ký tự) thì giữ quanh chỗ lỗi đầu tiên (lỗi sau thường là hệ quả); không có mẫu lỗi nào thì giữ phần cuối. Không bao giờ trả về rỗng.
+4. Che token/khoá theo mẫu, cắt dòng quá 300 ký tự.
+
+**Nhóm lỗi** (xét theo thứ tự, nhóm nào khớp trước thì lấy; tin luôn ghi "Phân loại" khớp chữ nào để kiểm tra lại):
+
+| Chủ đề | Khớp khi (ví dụ) |
+|---|---|
+| ☁️ Hạ tầng (không phải lỗi code) | runner bị tắt/mất kết nối, hết đĩa, `ETIMEDOUT`, `ENOTFOUND`, `toomanyrequests`, 502/503/504 (bỏ qua nếu đã có `not ok`/`AssertionError`) |
+| ✏️ Cú pháp / import / lint | `SyntaxError`, `ModuleNotFoundError`, `Cannot find module`, `Unexpected token`, `error TS...`, eslint, flake8 |
+| 🐳 Build | `failed to solve`, `buildx failed`, `Dockerfile parse error`; hoặc step là `docker/...`, `docker build`, `npm run build` |
+| 📦 Cài thư viện | `npm error code E404/ERESOLVE...`, `No matching distribution`; hoặc step là `npm ci`, `pip install` |
+| 🧪 Test hỏng | `not ok`, `FAIL:`, `AssertionError`, `# fail N`; hoặc step là test |
+| ❓ Chưa phân loại | không khớp luật nào |
+
+**Thiết lập Telegram** (dùng chung bot merge-gate, không cần bot mới):
+1. Tạo một nhóm Telegram, vào Quản lý nhóm → bật **Topics** (nhóm sẽ thành supergroup).
+2. Thêm bot merge-gate vào nhóm, cấp **quản trị viên** với quyền **Quản lý chủ đề**.
+3. Gõ `/id` trong nhóm, bot trả mã nhóm (dạng `-100...`; ai nhắn cũng được, bot chỉ trả mã chat).
+4. Điền `GATE_CI_CHAT_ID=<mã đó>` vào `.env.mergegate`, rồi `docker compose -f ai-remediation/merge-gate/docker-compose.merge-gate.yml up -d --build`.
+5. Bot tự tạo các chủ đề lần đầu có lỗi thuộc nhóm đó, nhớ mã chủ đề trong volume state; xoá chủ đề thì tự tạo lại. Nhóm chưa bật Topics hoặc bot thiếu quyền thì tin vẫn được gửi, chỉ là tin thường kèm tên nhóm.
+
+Quy tắc báo: chỉ log **mới tải** của lần chạy xong trong 1 ngày gần đây; tối đa 8 tin mỗi vòng (60 giây), còn lại gửi vòng sau; Telegram lỗi thì thử lại, không gửi trùng; để trống `GATE_CI_CHAT_ID` thì chỉ tải log. Nhánh `test/*`, `backup/*` vẫn được báo lỗi CI (chỉ việc kiểm merge mới bỏ qua chúng). PR từ fork được đánh dấu "nội dung log không đáng tin".
+
+**Giới hạn:** luật được đối chiếu với log hỏng thật cho **test Node, test Python và lỗi cú pháp Node**. Các nhóm Build, Cài thư viện, Hạ tầng viết theo định dạng thông dụng và mới thử bằng log dựng sẵn trong test; gặp log thật khác thì xem dòng "Phân loại" và sửa luật trong `logfilter.py`.
+
+
+### 10.2. Hỏi đáp với AI trong chủ đề (`cireport.py` → `ci_talk`)
+
+Nhắn một tin thường vào chủ đề nào của nhóm báo lỗi thì bot hỏi Bedrock về nhóm lỗi đó và trả lời **ngay trong chủ đề đó**. Mỗi tin gọi AI nên **tính phí** (chung hạn mức `GATE_MAX_CHATS_PER_DAY` với `/ai`).
+
+- AI nhận: tối đa 5 lần CI hỏng gần nhất của nhóm lỗi đó (nhánh, commit, step, đoạn lỗi đã lọc), tin bạn đang trả lời (nếu bấm Reply), và 6 lượt hỏi đáp trước.
+- **2 lần hỏng mới nhất** còn được đính thêm (tốn thêm token): (1) **log đầy đủ** của step hỏng đọc lại từ `ci-logs/data/` (bỏ nhiễu, tối đa ~12.000 ký tự: giữ đầu và nhiều phần cuối); (2) **code của tối đa 3 file** được log nhắc tới (đường dẫn trên runner hoặc `path:dòng`), đọc **chỉ-đọc từ GitHub đúng commit hỏng**, mỗi file lấy ±40 dòng quanh dòng lỗi, có số dòng. Bỏ qua `.env*`, `*.pem`, `*.key`, `ec2/`, `node_modules`, đường dẫn có `..`; file không tải được thì bỏ qua. Log chỉ được đọc trong thư mục log CI. Tất cả đều qua bước che token/khoá, và vẫn là dữ liệu không đáng tin.
+- Chỉ trả lời bằng chữ: giải thích nguyên nhân, chỉ file/dòng, gợi ý cách sửa. **Không có công cụ, không có nút, không chạy lệnh, không đụng GitHub.** Log CI được coi là dữ liệu không đáng tin.
+- Ai được hỏi: người có trong `GATE_APPROVER_IDS`; không khai báo thì chỉ chủ chat riêng. Người lạ, kênh General, chủ đề lạ, lệnh khác (`/status`...) đều bị bỏ qua.
+- Không bắt buộc mở phiên. Gõ `/ai` trong chủ đề thì bot xác nhận đã mở phiên ngay tại đó (không gọi AI, không tính phí; phiên đang còn thì giữ trí nhớ). `/ai <câu hỏi>` thì hỏi luôn. Mỗi chủ đề có trí nhớ riêng, không liên quan phiên `/ai` ở chat chính.
+- Gõ `/ai off` (hoặc `/end`) trong chủ đề để xoá trí nhớ hội thoại của chủ đề đó. Im lặng 15 phút cũng tự quên. Bộ lệnh giống bot giám sát: xem mục "Lệnh /ai dùng chung".
+- Chỉ có dữ liệu cho các lỗi báo **sau khi bật tính năng này**. Chủ đề chưa có lỗi nào được ghi thì bot nói chưa có gì để phân tích.
+- Bot cần nhận được tin thường trong nhóm: là quản trị viên của nhóm là đủ (hoặc tắt Privacy Mode trong BotFather).
+
+**Lưu ý:** log CI là nội dung không đáng tin (người gửi PR có thể in chữ gài lệnh cho AI). Chỉ đưa cho AI đoạn đã lọc và đã che bí mật; AI không được dùng công cụ nào.
 
 ## 11. merge-gate — AI kiểm chức năng trước khi merge vào `main`
 
@@ -530,11 +578,12 @@ AI không có công cụ: chữ gõ trong chat hay chữ AI viết chỉ tạo �
 
 | Lệnh | Việc |
 |---|---|
+| `/id` | Trả mã chat hiện tại (dùng để điền `GATE_CI_CHAT_ID`); trả lời cả chat lạ, không làm gì khác |
 | `/status` | Các nhánh đang xử lý, số lượt AI đã dùng |
 | `/test <nhánh> [yêu cầu thêm]` | Xin phép kiểm (cả nhánh cũ, không cần PR) |
 | `/merge <nhánh>` | Đã có kết quả: gửi lại thẻ duyệt. Chưa kiểm: đề nghị kiểm trước |
 | `/saved` | Kịch bản đã lưu |
-| `/ai`, `/end` | Mở / đóng phiên chat (tự đóng sau 15 phút im lặng) |
+| `/ai`, `/ai <câu hỏi>`, `/ai off` | Mở phiên / hỏi luôn / đóng phiên chat (tự đóng sau 15 phút im lặng). Chỉ có tối đa 1 phiên; `/ai` khi đang mở giữ nguyên trí nhớ; `/ai off` báo rõ có phiên hay không; `/status` hiện phiên đang mở hay không. Xem mục "Lệnh /ai dùng chung" |
 
 Trong phiên chat, AI nhớ 6 lượt gần nhất, biết trạng thái các nhánh và nhánh đang bàn (phạm vi, kết quả, diff).
 
@@ -564,6 +613,7 @@ Từ diff tìm route chứa dòng đổi, file mà nó `require`, và (với fil
 |---|---|
 | `merge-gate/gate.py` | Theo dõi nhánh, kiểm tra cứng, nút duyệt, workflow, PR/merge |
 | `merge-gate/chat.py`, `views.py` | Lệnh và phiên chat; nội dung tin nhắn, tiến trình, chi tiết lỗi |
+| `merge-gate/logfilter.py`, `cireport.py` | Lọc log CI hỏng, xếp nhóm lỗi, báo vào chủ đề Telegram (mục 10.1) |
 | `merge-gate/scope.py` | Khoanh vùng code và mô tả chức năng liên quan |
 | `merge-gate/ai.py`, `rules.md` | Prompt, gọi Bedrock, kiểm định dạng câu trả lời, tiêu chí chấm |
 | `merge-gate/runner.py`, `baseline.json` | Chạy kịch bản HTTP (dữ liệu, không phải code), chỉ gọi localhost |
@@ -599,3 +649,59 @@ Từ diff tìm route chứa dòng đổi, file mà nó `require`, và (với fil
 - AI có thể bỏ sót hoặc chấm sai; kịch bản mới mỗi lần có thể khác nhau.
 - Phần code liên quan, diff và nội dung chat được gửi tới Bedrock (khoá/token theo mẫu đã che).
 - Máy local tắt thì không có kiểm tra/merge.
+
+## Merge-gate theo dõi Fresh Mart (chế độ chỉ báo lỗi)
+- `.env.mergegate`: `GITHUB_REPO=lethuan03/freshmart`. Compose đặt `GATE_PR=off`: không kiểm nhánh, không tạo PR, không merge; kéo log của mọi workflow (CI và CD).
+- Lỗi CD: tin lấy lý do từ các mục `===== AWS:` (ECS, CodeDeploy). Lỗi smoke test: lấy thêm dòng lỗi trong log app.
+- Chat `/ai` trong chủ đề: AI đọc `merge-gate/knowledge.md` (bản đồ Fresh Mart) và được xin đọc file trong repo, chỉ đọc, tối đa 2 lượt x 4 file mỗi câu (một câu hỏi tốn tối đa 3 lượt Bedrock).
+- Sửa `knowledge.md` xong phải build lại: `docker compose -f ai-remediation/merge-gate/docker-compose.merge-gate.yml up -d --build`.
+
+## Chủ đề Telegram cho cảnh báo
+
+Bản phân tích của holmes-bridge (và tin "đã hoạt động lại") đi vào cùng chủ đề với cảnh báo,
+theo label `nhom` và mã chủ đề trong volume `telegram-topics` (monitoring/README-FRESHMART.md).
+Tin chat với AI và nút Duyệt của remediator vẫn ở General.
+
+## Lệnh /ai dùng chung
+
+Bot CI/CD (merge-gate) và bot giám sát (holmes-bridge) hiểu cùng một bộ lệnh:
+
+| Lệnh | Việc |
+|---|---|
+| `/ai` (hoặc `/ai start`, `/ai on`, `/ai bật`) | Mở phiên; trong chủ đề có lỗi / cảnh báo thì phân tích luôn |
+| `/ai <câu hỏi>` | Hỏi luôn |
+| `/ai off` (hoặc `/end`, `/ai stop`, `/ai exit`, `/ai đóng`) | Đóng phiên, quên hội thoại |
+| `/help` | Xem lệnh |
+
+Từ mở / đóng khai báo ở `merge-gate/chat.py` và `holmes-bridge/ondemand.py`; sửa một bên thì sửa cả bên kia.
+
+## Gõ /ai mới phân tích (`AI_ON_DEMAND=true`, mặc định)
+
+Cảnh báo không tự gọi AI. Trong nhóm Telegram:
+
+- `/ai` trong một chủ đề: AI phân tích các cảnh báo của chủ đề đó (đã hết thì xem lại cái gần nhất trong 6 giờ).
+- Nhắn tiếp ngay trong chủ đề: hỏi đáp, AI nhớ đoạn trước, phiên tự đóng sau 1 giờ. `/ai off` để đóng.
+- `/ai <câu hỏi>`: hỏi bất cứ lúc nào, kể cả khi không có cảnh báo.
+
+AI chỉ đọc Prometheus + Loki, không chạy lệnh. Giới hạn `AI_CHAT_MAX_PER_HOUR` (30) lượt/giờ.
+Bot phải là quản trị viên nhóm (để nhận được tin nhắn thường). Telegram chỉ cho một chương trình đọc tin của một bot,
+nên bot cảnh báo phải khác bot CI, và chế độ này tự tắt khi bật `REMEDIATOR_URL`.
+Bật: `AI_WEBHOOK_URL=http://holmes-bridge:8080/alert` + khoá Bedrock, chạy compose với `--profile ai`.
+
+## Lỗi "AI bảo công cụ giám sát hỏng"
+
+- Holmes 0.45 lưu cache trạng thái toolset; lần chạy sau thấy "enabled" thì không nạp công cụ, Prometheus/Loki rỗng.
+  `bridge.py` luôn gọi `holmes ask --refresh-toolsets`. Chạy tay `holmes ask` cũng phải thêm cờ này.
+- Toolset mặc định không dùng được (Kubernetes, Docker, Azure...) phải để `enabled: false` trong `monitoring/holmes/config.yaml`,
+  nếu không prompt của Holmes bắt AI chép lỗi của chúng vào câu trả lời.
+
+## Báo lỗi AWS CodePipeline (merge-gate)
+
+Cùng nhóm Telegram, chủ đề và `/ai` như GitHub Actions. Lỗi Build: log CodeBuild trên CloudWatch; lỗi Deploy: lý do từ
+CodeDeploy + ECS. Chỉ đọc AWS (`codepipeline.py`), mỗi lần lỗi báo 1 lần, bỏ lần cũ hơn 1 ngày.
+
+1. Tạo user IAM chỉ đọc với `merge-gate/codepipeline-readonly-policy.json` (đổi tên pipeline/project nếu khác).
+2. Điền `GATE_CODEPIPELINE*` vào `merge-gate/.env.mergegate`.
+3. `docker compose -f ai-remediation/merge-gate/docker-compose.merge-gate.yml up -d --build`
+
+Commit chỉ có trên CodeCommit (chưa có trên GitHub) thì AI đọc code ở nhánh chính của GitHub, có thể lệch.

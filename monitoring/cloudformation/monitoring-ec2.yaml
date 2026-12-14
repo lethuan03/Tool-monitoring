@@ -1,0 +1,156 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  EC2 chay monitoring va merge-gate cho Fresh Mart. Stack rieng: xoa stack khong dong toi ECS, ALB, RDS cua web.
+
+# Tao (CloudFormation console, region ap-southeast-1): Create stack -> Upload a template file -> dien tham so
+#   -> tick "I acknowledge that AWS CloudFormation might create IAM resources".
+# Vao may: EC2 console -> Connect -> Session Manager (khong can SSH key, khong mo cong 22).
+# Sau khi tao: cho vai phut de cai Docker (xem /var/log/cloud-init-output.log), roi lam theo
+#   monitoring/README-FRESHMART.md tu buoc git clone. File .env tao truc tiep tren may, khong dua vao template.
+# Xoa: Delete stack. O dia bi xoa theo (mat du lieu Prometheus, Loki, Grafana). Agent fm-alloy tren may ECS
+#   va user database giam_sat KHONG thuoc stack, phai go bang tay.
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC dang chua ECS cua web (AWS_lab)
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Subnet cung VPC, phai ra duoc internet (public, hoac private co NAT)
+  AssignPublicIp:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "true"
+    Description: true neu subnet public; false neu subnet private co NAT
+  EcsSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: Security group cua may EC2 trong cluster ECS (SG_AWS_lab_EC2)
+  InstanceType:
+    Type: String
+    AllowedValues: [t3.small, t3.medium, t3.large]
+    Default: t3.medium
+  VolumeSize:
+    Type: Number
+    Default: 30
+    MinValue: 20
+  PipelineName:
+    Type: String
+    Default: freshmart-pipeline
+  CodeBuildProject:
+    Type: String
+    Default: freshmart-build
+  UbuntuAmi:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
+
+Resources:
+  # Chi may ECS gui duoc so lieu va log vao. Grafana/Alertmanager khong mo: xem qua tunnel SSM.
+  MonitoringSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Fresh Mart monitoring
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: Prometheus remote write tu may ECS
+          IpProtocol: tcp
+          FromPort: 9090
+          ToPort: 9090
+          SourceSecurityGroupId: !Ref EcsSecurityGroupId
+        - Description: Loki push tu may ECS
+          IpProtocol: tcp
+          FromPort: 3100
+          ToPort: 3100
+          SourceSecurityGroupId: !Ref EcsSecurityGroupId
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-sg"
+
+  # merge-gate dung role nay de doc CodePipeline (de trong GATE_CODEPIPELINE_ACCESS_KEY_ID / SECRET).
+  # Quyen giong ai-remediation/merge-gate/codepipeline-readonly-policy.json: sua mot ben thi sua ca ben kia.
+  MonitoringRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+      Policies:
+        - PolicyName: codepipeline-readonly
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - codepipeline:ListPipelineExecutions
+                  - codepipeline:ListActionExecutions
+                Resource: !Sub "arn:${AWS::Partition}:codepipeline:${AWS::Region}:${AWS::AccountId}:${PipelineName}"
+              - Effect: Allow
+                Action: codebuild:BatchGetBuilds
+                Resource: !Sub "arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:project/${CodeBuildProject}"
+              - Effect: Allow
+                Action: logs:GetLogEvents
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/${CodeBuildProject}:*"
+              - Effect: Allow
+                Action:
+                  - codedeploy:GetDeployment
+                  - codedeploy:ListDeploymentTargets
+                  - codedeploy:GetDeploymentTarget
+                  - ecs:DescribeServices
+                  - ecs:ListTasks
+                  - ecs:DescribeTasks
+                Resource: "*"
+
+  MonitoringInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref MonitoringRole]
+
+  MonitoringInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref UbuntuAmi
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref MonitoringInstanceProfile
+      NetworkInterfaces:
+        - DeviceIndex: "0"
+          SubnetId: !Ref SubnetId
+          GroupSet: [!Ref MonitoringSecurityGroup]
+          AssociatePublicIpAddress: !Ref AssignPublicIp
+      MetadataOptions:
+        HttpTokens: required
+        HttpPutResponseHopLimit: 2   # de container doc duoc IAM role
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeSize: !Ref VolumeSize
+            VolumeType: gp3
+            Encrypted: true
+            DeleteOnTermination: true
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          set -eux
+          fallocate -l 2G /swapfile
+          chmod 600 /swapfile
+          mkswap /swapfile
+          swapon /swapfile
+          echo '/swapfile none swap sw 0 0' >> /etc/fstab
+          apt-get update
+          apt-get install -y git curl
+          curl -fsSL https://get.docker.com | sh
+          usermod -aG docker ubuntu
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-ec2"
+
+Outputs:
+  MonitoringPrivateIp:
+    Description: Dung cho MONITORING_BIND_IP (file .env tren may nay) va MONITORING_HOST (agent tren may ECS)
+    Value: !GetAtt MonitoringInstance.PrivateIp
+  InstanceId:
+    Value: !Ref MonitoringInstance
